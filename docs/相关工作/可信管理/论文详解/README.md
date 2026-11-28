@@ -1,6 +1,6 @@
 # 相关工作逐篇详解
 
-本目录保留 23 篇论文、2 份标准与 1 份会议材料。每篇分别记录所读版本、材料范围、作者结果和项目推论。W04 的定量结果仍待正文复核，STD3 的条款仍待取得所引版本核对。[全文库](../../论文pdf/可信管理/README.md) · [版本与检索记录](../联网检索与取舍.md)
+本目录保留 33 篇论文、2 份标准与 1 份会议材料。每篇分别记录所读版本、材料范围、作者结果和项目推论。W04 的定量结果仍待正文复核，STD3 的条款仍待取得所引版本核对。[全文库](../../论文pdf/可信管理/README.md) · [版本与检索记录](../联网检索与取舍.md)
 
 ## 建议阅读路径
 
@@ -8,6 +8,25 @@
 2. **动作保障**：以 W09 为动作保障直接近邻，比较 W08 的工作流优化及其他 Agent、冲突管理、运行时约束和控制器测试工作，避免把工具接口或安全门本身写为首创。
 3. **数值与统计**：W19/W36/W37/W40 分别约束取证、监测触发、统计校准与轻量更新；W36 不提供重训后恢复实证，W40 的版本和实验条件必须分开。
 4. **标准**：先读 STD1 共性框架，再映射 STD3 管理语义；STD2 只作会议讨论背景，不作最终规范要求。
+5. **模型切换**：W41 看切换与回退的稳定性取舍，W42 看提前适配后的服务恢复，W27 看端网操作顺序，再用 W47–W49 核对 CSI 场景、候选模型和转场指标。
+
+## 无线模型切换与部署验证（11 篇）
+
+2026-11-29 核对。W05 沿用已有笔记，W27 对应原跨用例对照中的 P27。代码入口与下载状态见[公开代码](../公开代码.md#无线模型切换论文的代码核对)。
+
+| 论文 | 控制动作与实验 |
+|---|---|
+| [W46 · SlicePlanner，2026-11](W46_SlicePlanner.md) | O-RAN 空口测试床上复核生效并回退切片配置，可借鉴上线后检查。 |
+| [W41 · STABLE-RAN，2026-09](W41_STABLE_RAN.md) | O-RAN 受控仿真中选择专家模型、切换、回退，评价振荡和 SLA 取舍。 |
+| [W05 · Toward a Layer-2 Trigger，2026-09](W05_L2Trigger.md) | PPO 代理仿真测纠正动作延迟，另提出双端配对与确认机制。 |
+| [W45 · OpenTwin，2026-08 修订](W45_OpenTwin.md) | 仿真与测试床中验证 xApp 动作准入，识别控制回执与实际状态不一致。 |
+| [W47 · Learnware for CSI Feedback，IEEE TWC 2026](W47_LearnwareCSI.md) | 比较通用模型、场景模型切换、模型库检索和微调。 |
+| [W48 · RL-Guided Autoencoder Switching，2026-08 修订](W48_RLAdaptiveCSISwitching.md) | CDL 时序仿真中切换不同压缩率的模型，测转场恢复。 |
+| [W42 · RANPilot，ACM SIGCOMM 2026](W42_RANPilot.md) | 5G 测试床上在已知重配置前适配模型，测变更后的模型功能恢复。 |
+| [W27 · Model Adaptation for Lifecycle Management，IEEE ICTC 2025](W27_BeamLifecycleAdaptation.md) | 波束预测仿真中由 UE 评估候选，网络指示激活，另设计临时恢复传统方案。 |
+| [W43 · Tree-Structured AI Model，IEEE OJVT 2025](W43_TreeStructuredLCM.md) | 对照独立波束预测模型与共享主干的可切换分支，核算参数存储。 |
+| [W49 · Zone-Specific CSI Feedback，IEEE WCL 2024](W49_ZoneSpecificCSI.md) | 在 DeepMIMO Boston 中按位置选模型，估算参数下载速率和模型更新频率。 |
+| [W44 · Drift Handling Framework for Open RAN，Computer Networks 2024](W44_OpenRANDriftHandling.md) | 在 QoS、CQI、流量预测上评价检测、分析与适配，并考察流程延迟。 |
 
 ## CSI、接收机与部署（9 篇）
 

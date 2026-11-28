@@ -11,3 +11,4 @@ P30	DeepSense6G/Multi-Modal-V2V-Beam-Prediction-Challenge-2023-Baseline	P30_Deep
 P30	ITU-AI-ML-in-5G-Challenge/DeepSense6G_TII	P30_DeepSense_TII_challenge	main	Public ITU AI/ML in 5G challenge solution using DeepSense6G	MIT
 P33	IIP-Group/neural-positioning-transformer	P33_Neural_positioning_transformer	main	Author-group repository explicitly linked to the spatial/temporal generalization paper	GitHub has no SPDX license detected
 P34	G-ALI007/DeepRx-OFDM-PyTorch	P34_DeepRx_community	main	Public third-party PyTorch implementation; not linked as the paper authors’ artifact	GitHub has no SPDX license detected
+P48	Maryam-Ansarifard96/RL_Guided__Adaptive_CSI_Compression	P48_RL_Guided_Adaptive_CSI_Compression	main	Author implementation linked by W48 arXiv v2 section IV-A and reference 29; snapshot downloaded and inspected	GitHub reports no license and the pinned tree contains no license file

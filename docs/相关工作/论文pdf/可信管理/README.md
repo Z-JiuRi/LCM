@@ -1,6 +1,6 @@
 # 当前论文全文库
 
-更新：2026-11-05。当前保存 **60个作品、60份PDF、996页**，编号沿用F/R/C/L/A/S；不因删除或分类调整重排。文件名不是出版状态证据，以PDF可见首页、固定版本与原始来源为准。
+更新：2026-11-29。当前保存 **68 个作品、68 份 PDF、1,090 页**，编号沿用 F/R/C/L/A/S。出版状态以 PDF 首页、固定版本和原始来源为准。
 
 ## 怎么使用
 
@@ -9,9 +9,11 @@
 - [联网取舍](../../可信管理/联网检索与取舍.md)保留此前53作品/54PDF移除判据及新增8篇官方固定版本。原执行/下载JSON随检索证据目录已不在工作区，不冒称当前仍有逐项本地hash清单。
 - 旧的文献索引、全库逐篇审读和阅读记录已不在当前工作区，本轮不将它们复原或继续作为可打开入口。此前“累计113作品、A18/B42”是历史审读统计，**不等于本轮重读113篇全文**；本轮实际阅读范围以各篇现有笔记为准。
 
-## 本轮完整性检查边界
+## 完整性检查记录
 
-60份PDF逐文件读头/尾、计算哈希、解析页数并核首页题名/作者与编号；题名未发现错配，合计996页。正文只对笔记和专题涉及的关键作品按记录深度重读，不声称60份全部正文/公式/图表均已复核。PDF未改写、未OCR重编码，A4 WHACK存在xref容错警告但可解析，原字节保留。
+2026-11-29 核对新增八份 PDF 的首页题名、版本与页数。W47 和 W48 沿用[无线Agent调研](../无线Agent调研/)中的 [2608.17760v1](../无线Agent调研/2608.17760.pdf) 和 [2607.25588v2](../无线Agent调研/2607.25588.pdf)。W43 的本地 PDF 下载受阻，可读[作者在线全文](https://www.researchgate.net/publication/390711216_An_Effective_Tree-Structured_AI_Model_for_Reducing_Overhead_of_Life_Cycle_Management_in_Wireless_Communication)。
+
+2026-11-05 对当时的 60 份 PDF 逐文件读头/尾、计算哈希、解析页数并核首页题名/作者与编号，合计 996 页。正文选读范围见对应笔记。PDF 保留来源字节，A4 WHACK 存在 xref 容错警告但可解析。
 
 R10当前只留IEEE early-access版，历史arXiv v3页码仍指[官方v3](https://arxiv.org/abs/2507.18538v3)，不能迁移给IEEE版。F10正文作者顺序为Wen、Sharma，与PDF元数据顺序不同；F9元数据漏首作者Gao，引用应看可见首页。F11/F26/F27/A7首面未直接显示文件名中的完整arXiv ID，本轮只确认题名/作者对应，不从文件名猜版次。
 
@@ -47,6 +49,14 @@ R10当前只留IEEE early-access版，历史arXiv v3页码仍指[官方v3](https
 |R26|[AI for Air Interface Life-Cycle Management: End-to-End Verification, Adaptation, and Procedures](02_无线AI生命周期与验证/R26_2026_Gupta_AI_Air_Interface_Lifecycle_Verification.pdf)|3|首页或元数据未确认版次|
 |R27|[RANalyzer: Automated Continuous RAN Software Evaluation and Regression Analysis](02_无线AI生命周期与验证/R27_2026_RANalyzer_2604.23153v1.pdf)|9|2604.23153v1|
 |R30|[Cross-Site Transfer and Spatial Forgetting in OTA-Trained Neural Receivers](02_无线AI生命周期与验证/R30_Cross_Site_Transfer_Spatial_Forgetting_2610.02577v2.pdf)|6|2610.02577v2|
+|R31＝W41|[STABLE-RAN](02_无线AI生命周期与验证/R31_2026_Kumar_STABLE_RAN.pdf)|17|IJAIML 6(10s), 352–368，2026|
+|R32＝W42|[RANPilot](02_无线AI生命周期与验证/R32_2026_Yu_RANPilot_2607.05038v3.pdf)|17|2607.05038v3|
+|R33＝W05|[Toward a Layer-2 Trigger for AI/ML Lifecycle Management in 6G](02_无线AI生命周期与验证/R33_2026_Kumar_Layer2_Trigger_2609.14517v1.pdf)|6|2609.14517v1|
+|R34＝W27|[Model Adaptation for Lifecycle Management in AI-native 5G/6G Networks](02_无线AI生命周期与验证/R34_2025_Go_Model_Adaptation_for_LCM.pdf)|6|IEEE ICTC 2025 会议稿|
+|R36＝W44|[The Drift Handling Framework for Open Radio Access Networks](02_无线AI生命周期与验证/R36_2024_Gudepu_Open_RAN_Drift_Handling.pdf)|21|作者上传的论文稿，正式书目为 Computer Networks 243 (2024), 110290|
+|R37＝W45|[OpenTwin](02_无线AI生命周期与验证/R37_2026_Zhang_OpenTwin_2605.24662v2.pdf)|13|2605.24662v2|
+|R38＝W46|[SlicePlanner](02_无线AI生命周期与验证/R38_2026_AlChaab_SlicePlanner_2611.33664v1.pdf)|9|2611.33664v1|
+|R39＝W49|[Zone-Specific CSI Feedback for Massive MIMO](02_无线AI生命周期与验证/R39_2024_Zhang_Zone_Specific_CSI_2401.07451v1.pdf)|5|2401.07451v1|
 |R4|[Label-Free Concept Drift Assessment for Reliable AI in Emerging Wireless Applications](02_无线AI生命周期与验证/R4_2025_Tziouvaras_Label_Free_Concept_Drift_2508.00042.pdf)|13|2508.00042v2|
 |R8|[VERITAS: Verifying the Performance of AI-native Transceiver Actions in Base-Stations](02_无线AI生命周期与验证/R8_2025_Soltani_VERITAS_Verifying_AI_Native_Transceiver_2501.09761.pdf)|15|2501.09761v3|
 |R9|[Lifecycle Management of Trustworthy AI Models in 6G Networks: The REASON Approach](02_无线AI生命周期与验证/R9_2025_ParraUllauri_REASON_Trustworthy_AI_Lifecycle_6G_2504.02406.pdf)|15|2504.02406v1|

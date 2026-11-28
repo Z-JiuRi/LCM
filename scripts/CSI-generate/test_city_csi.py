@@ -54,6 +54,89 @@ class ChannelTests(unittest.TestCase):
         self.assertEqual(sorted(r['index'] for r in results),list(range(9)))
         self.assertEqual({r['device'] for r in results},set(devices))
 
+    def test_scheduler_callback_streams_results_without_rt(self):
+        from concurrent.futures import Future
+        slots=[];submitted=[];seen=[]
+        class FakeExecutor:
+            def __init__(self,**kwargs):
+                self.slot=len(slots);self.device=kwargs['initargs'][0];slots.append(self.device)
+            def __enter__(self):return self
+            def __exit__(self,*args):pass
+            def submit(self,function,task):
+                submitted.append(task['index'])
+                f=Future();f.set_result({'index':task['index'],'slot':self.slot,'device':self.device})
+                return f
+        tasks=[{'index':i,'config':{}} for i in range(64)]
+        with patch.object(G,'ProcessPoolExecutor',FakeExecutor):
+            result=G.run_sector_tasks(tasks,1,['GPU-a','GPU-b','GPU-c','GPU-d'],
+                                      workers_per_gpu=6,result_callback=seen.append)
+        self.assertEqual(result,[])
+        self.assertEqual(len(slots),24)  # Batch task count, not18sector count, controls slots.
+        self.assertEqual(slots,['GPU-a','GPU-b','GPU-c','GPU-d']*6)
+        self.assertEqual(sorted(submitted),list(range(64)))
+        self.assertEqual(sorted(item['index'] for item in seen),list(range(64)))
+        with patch.object(G,'_worker',side_effect=lambda t:{'index':t['index']}):
+            serial=[]
+            self.assertEqual(G.run_sector_tasks(tasks[:2],1,result_callback=serial.append),[])
+        self.assertEqual(serial,[{'index':0},{'index':1}])
+
+    def test_multiple_slots_per_gpu_round_robin_without_rt(self):
+        from concurrent.futures import Future
+        initargs=[];submitted=[]
+        class FakeExecutor:
+            def __init__(self,**kwargs):
+                self.slot=len(initargs);self.device=kwargs['initargs'][0]
+                initargs.append(kwargs['initargs'])
+            def __enter__(self):return self
+            def __exit__(self,*args):pass
+            def submit(self,function,task):
+                submitted.append((self.slot,task['index'],self.device))
+                future=Future();future.set_result({'index':task['index'],'device':self.device})
+                return future
+        devices=['GPU-a','GPU-b','GPU-c','GPU-d']
+        tasks=[{'index':i,'config':{}} for i in range(18)]
+        with patch.object(G,'ProcessPoolExecutor',FakeExecutor):
+            results=G.run_sector_tasks(tasks,1,devices,workers_per_gpu=2)
+        self.assertEqual(initargs,[(device,None) for device in devices]*2)
+        self.assertEqual(submitted[:8],[(i,i,devices[i%4]) for i in range(8)])
+        self.assertEqual(sorted(r['index'] for r in results),list(range(18)))
+        self.assertEqual(len(submitted),18)
+        # Extra slots never start idle processes if there are fewer sectors.
+        initargs.clear();submitted.clear()
+        with patch.object(G,'ProcessPoolExecutor',FakeExecutor):
+            G.run_sector_tasks(tasks[:3],1,devices,workers_per_gpu=4)
+        self.assertEqual(initargs,[(device,None) for device in devices[:3]])
+        # The production 18-sector ceiling is 5/5/4/4 slots, even for a huge request.
+        for requested in [5,10**9]:
+            initargs.clear();submitted.clear()
+            with patch.object(G,'ProcessPoolExecutor',FakeExecutor):
+                G.run_sector_tasks(tasks,1,devices,workers_per_gpu=requested)
+            self.assertEqual(len(initargs),18)
+            self.assertEqual([sum(item[0]==device for item in initargs) for device in devices],
+                             [5,5,4,4])
+
+    def test_multiple_gpu_slot_guards_without_rt(self):
+        tasks=[{'index':0,'config':{}}]
+        for value in [0,-1,True,1.5]:
+            with self.subTest(value=value),self.assertRaises(ValueError):
+                G.run_sector_tasks(tasks,1,['GPU-a'],workers_per_gpu=value)
+        with self.assertRaises(ValueError):G.run_sector_tasks(tasks,1,None,2)
+        with self.assertRaises(ValueError):G.run_sector_tasks(tasks,2,['GPU-a'],1)
+        with self.assertRaises(ValueError):
+            G.run_sector_tasks([{'index':0,'config':{'cpu_sets':['0-3']}}],1,['GPU-a'],2)
+        for options in [
+            ['--workers-per-gpu','0'],
+            ['--workers-per-gpu','2'],
+            ['--gpus','0','--workers','2'],
+            ['--gpus','0','--workers-per-gpu','2','--cpu-sets','0-3'],
+            ['--gpus','0','0','--workers-per-gpu','2'],
+            ['--task-granularity','batch'],
+        ]:
+            with self.subTest(options=options),contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as error:
+                    G.main(options+['--variant','cuda_ad_mono_polarized','--dry-run'])
+                self.assertEqual(error.exception.code,2)
+
     def test_blocked_statistics_matches_dense(self):
         rng=np.random.default_rng(9)
         a=(rng.normal(size=(3,1,32,259))+1j*rng.normal(size=(3,1,32,259))).astype(np.complex64)
@@ -302,6 +385,133 @@ class ChannelTests(unittest.TestCase):
                     self.assertIn('interactions',z.files);self.assertIn('vertices_m',z.files)
             with contextlib.redirect_stdout(io.StringIO()),contextlib.redirect_stderr(io.StringIO()):
                 with self.assertRaises(SystemExit):G.main(argv)
+
+    def test_batch_scheduler_reordered_mock_equivalence_and_global_progress(self):
+        """Real orchestration with mock RT: finalshort/disjointglobalranges/order."""
+        import re
+        import sys
+        from types import ModuleType, SimpleNamespace
+        all_calls=[];scenes=[];submitted=[];fault={'mode':None}
+        class Device:
+            def __init__(self,name,position,**kwargs):self.name=name;self.position=position
+        class Tx(Device):pass
+        class Rx(Device):pass
+        class Scene:
+            def __init__(self):self.transmitters={};self.receivers={}
+            def add(self,items):
+                for item in items if isinstance(items,list) else [items]:
+                    devices=self.transmitters if isinstance(item,Tx) else self.receivers
+                    if item.name in devices:raise AssertionError('Stale/duplicate device')
+                    devices[item.name]=item
+            def remove(self,names):
+                for name in names if isinstance(names,list) else [names]:
+                    self.transmitters.pop(name,None);self.receivers.pop(name,None)
+        def build(*args):
+            s=Scene();scenes.append(s);return s
+        class Solver:
+            def __init__(self,deterministic):self.deterministic=deterministic
+            def __call__(self,scene,**options):
+                self_test.assertTrue(self.deterministic)
+                self_test.assertEqual(len(scene.transmitters),1)
+                pos=[rx.position for rx in scene.receivers.values()];n=len(pos)
+                all_calls.append((tuple(p[0] for p in pos),options.copy()))
+                reals=np.zeros((n,1,1,32,2),np.float32);tau=np.full((n,1,2),-1.,np.float32)
+                valid=np.zeros((n,1,2),bool)
+                for i,p in enumerate(pos):
+                    if p[0]<40:
+                        reals[i,0,0,:,0]=float(p[0]+options['seed'])/100
+                        tau[i,0,0]=(p[0]+1)*1e-9;valid[i,0,0]=True
+                angle=np.zeros_like(tau)
+                return SimpleNamespace(a=(reals,reals*.125),tau=tau,valid=valid,
+                    theta_t=angle,phi_t=angle,theta_r=angle,phi_r=angle,
+                    interactions=np.zeros((1,n,1,2),np.uint32),vertices=np.zeros((1,n,1,2,3)))
+        self_test=self
+        mi=ModuleType('mitsuba');mi.variant=lambda:'cuda_ad_mono_polarized';mi.__version__='mock'
+        rt=ModuleType('sionna.rt');rt.__version__='mock';rt.PathSolver=Solver;rt.Transmitter=Tx;rt.Receiver=Rx
+        parent=ModuleType('sionna');parent.rt=rt
+        def reordered(tasks,workers,devices=None,workers_per_gpu=1,result_callback=None):
+            tasks=list(tasks);submitted.extend(tasks);results=[]
+            for number,task in enumerate(reversed(tasks)):
+                value=G._worker(task)
+                if fault['mode']=='worker_error' and number==1:raise OSError('Injected RT failure')
+                if result_callback is None:results.append(value)
+                elif fault['mode']=='missing' and number==0:continue
+                else:
+                    if fault['mode']=='range' and number==0:value=dict(value,start=-1)
+                    if fault['mode']=='shape' and number==0:value=dict(value,gain=np.zeros(99))
+                    result_callback(value)
+                    if fault['mode']=='duplicate' and number==0:result_callback(value)
+            return results
+        with tempfile.TemporaryDirectory() as d,\
+             patch.dict(sys.modules,{'mitsuba':mi,'sionna':parent,'sionna.rt':rt}),\
+             patch.object(G,'_SCENE_CACHE',None),patch.object(G,'build_scene',side_effect=build),\
+             patch.object(G,'run_sector_tasks',side_effect=reordered):
+            root=Path(d);geo=root/'geo';geo.mkdir();(geo/'one.obj').write_text('v 0 0 0\n')
+            G.write_json(geo/'geometry-manifest.json',dict(groups=[{'obj':'one.obj'}],materials=[],source_names=[],parcels=[]))
+            positions=np.array([[i*10.,20.,1.5] for i in range(5)])
+            np.save(geo/'ue_candidates.npy',positions)
+            dep=root/'dep.json';G.write_json(dep,dict(sectors=[dict(id=f'S{i}',position_m=[i,0,25],azimuth_deg=i*20,downtilt_deg=10) for i in range(2)]))
+            common=['--geometry',str(geo),'--deployment',str(dep),'--variant','cuda_ad_mono_polarized','--chunk','2',
+                    '--samples-per-src','1234','--num-antennas','32','--n-sc','4','--n-fft','8',
+                    '--propagation-profile','legacy','--coefficient-mode','raw-passband',
+                    '--convention','centered','--normalization','unit','--delay-window','none','--async-write']
+            # Allocation is mocked only at the CLI guard; no GPU code or spawned child runs.
+            with patch.object(G,'selected_devices',return_value=['GPU-a','GPU-b']):
+                sector_out=root/'sector';batch_out=root/'batch'
+                logs=[]
+                for mode,out in [('sector',sector_out),('batch',batch_out)]:
+                    log=io.StringIO()
+                    with contextlib.redirect_stdout(log):
+                        self.assertEqual(G.main(common+['--output',str(out),'--task-granularity',mode]),0)
+                    logs.append(log.getvalue())
+            batch_tasks=[t for t in submitted if 'ue_start' in t]
+            self.assertEqual(len(batch_tasks),6)
+            self.assertEqual(sorted((t['index'],t['ue_start'],t['ue_stop']) for t in batch_tasks),
+                             [(s,lo,hi) for s in range(2) for lo,hi in [(0,2),(2,4),(4,5)]])
+            for out in [sector_out,batch_out]:
+                report=json.loads((out/'report.json').read_text());self.assertEqual(report['status'],'complete')
+                self.assertEqual(report['counts']['saved_ue_rows'],5)
+                for sector in range(2):
+                    folder=out/'raw'/f'sector-{sector:03d}'
+                    meta=json.loads((folder/'metadata.json').read_text())
+                    self.assertEqual([(b['start'],b['stop']) for b in meta['batches']],[(0,2),(2,4),(4,5)])
+                    self.assertEqual(meta['solver_options']['seed'],42+sector)
+                    for lo,hi in [(0,2),(2,4),(4,5)]:
+                        path=folder/f'paths-{lo:07d}-{hi:07d}.npz'
+                        with np.load(path,allow_pickle=False) as z:np.testing.assert_array_equal(z['ue_indices'],np.arange(lo,hi))
+            for rel in ['serving_csi.npy','sector_scores.npy','ue_positions.npy','source_ue_indices.npy']:
+                np.testing.assert_array_equal(np.load(sector_out/rel),np.load(batch_out/rel))
+            for sector in range(2):
+                rel=Path('raw')/f'sector-{sector:03d}'
+                np.testing.assert_array_equal(np.load(sector_out/rel/'csi.npy'),np.load(batch_out/rel/'csi.npy'))
+                with np.load(sector_out/rel/'link_stats.npz') as x,np.load(batch_out/rel/'link_stats.npz') as y:
+                    self.assertEqual(x.files,y.files)
+                    for key in x.files:np.testing.assert_array_equal(x[key],y[key])
+            with np.load(sector_out/'association.npz') as x,np.load(batch_out/'association.npz') as y:
+                self.assertEqual(x.files,y.files)
+                for key in x.files:np.testing.assert_array_equal(x[key],y[key])
+            progress={}
+            for sector,count,total in re.findall(r'\[([^]]+)\] (\d+)/(\d+) RX;',logs[1]):
+                self.assertEqual(int(total),5);progress.setdefault(sector,[]).append(int(count))
+            self.assertEqual(set(progress),{'S0','S1'})
+            # Reverse completion: finalshort first must report1completed, notend-index5.
+            for values in progress.values():self.assertEqual(values,[1,3,5])
+            self.assertTrue(all(not s.transmitters and not s.receivers for s in scenes))
+            self.assertEqual(sorted((positions,options['seed']) for positions,options in all_calls),
+                             sorted((tuple(float(i*10) for i in range(lo,hi)),42+s)
+                                    for _ in range(2) for s in range(2) for lo,hi in [(0,2),(2,4),(4,5)]))
+            for failure,error in [('duplicate',ValueError),('missing',RuntimeError),('range',ValueError),
+                                  ('shape',ValueError),('worker_error',OSError)]:
+                with self.subTest(failure=failure):
+                    fault['mode']=failure;target=root/f'failure-{failure}'
+                    with patch.object(G,'selected_devices',return_value=['GPU-a','GPU-b']),\
+                         contextlib.redirect_stdout(io.StringIO()):
+                        with self.assertRaises(error):G.main(common+['--output',str(target),'--task-granularity','batch'])
+                    report=json.loads((target/'report.json').read_text())
+                    self.assertEqual(report['status'],'failed')
+                    self.assertFalse((target/'serving_csi.npy').exists())
+                    self.assertFalse(any((target/'raw').glob('*/metadata.json')))
+                    self.assertTrue(all(not s.transmitters and not s.receivers for s in scenes))
 
     def test_worker_scene_cache_async_arrays_and_failure_cleanup(self):
         """Mock RT only: cache lifecycle and bounded writer preserve all arrays."""

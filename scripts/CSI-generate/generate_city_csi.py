@@ -107,31 +107,53 @@ def selected_devices(tokens):
     return tokens
 
 
-def run_sector_tasks(tasks, workers, devices=None):
-    """Dynamically feed one sector at a time to each pinned, persistent process."""
+def run_sector_tasks(tasks, workers, devices=None, workers_per_gpu=1, result_callback=None):
+    """Feed whole sectors to persistent processes; optional slots share each GPU.
+
+    Device IDs remain unique allocation identifiers. Slots are expanded round
+    robin, so the first len(devices) tasks still use one distinct GPU each.
+    This changes concurrency only, not per-sector seeds or solver options.
+    """
+    if isinstance(workers_per_gpu,bool) or not isinstance(workers_per_gpu,int) or workers_per_gpu<1:
+        raise ValueError('workers_per_gpu must be a positive integer')
+    if workers_per_gpu>1 and not devices:
+        raise ValueError('workers_per_gpu > 1 requires explicit GPU selection')
+    if devices and workers!=1:
+        raise ValueError('Pinned GPU scheduling requires workers=1; use workers_per_gpu instead')
+    if workers_per_gpu>1 and tasks and tasks[0].get('config',{}).get('cpu_sets'):
+        raise ValueError('cpu_sets cannot be combined with workers_per_gpu > 1')
     if not tasks:
         return []
     if devices is None:
         if workers == 1:
-            return [_worker(task) for task in tasks]
+            if result_callback is None:return [_worker(task) for task in tasks]
+            for task in tasks:result_callback(_worker(task))
+            return []
         with ProcessPoolExecutor(max_workers=min(workers,len(tasks)),
                                  mp_context=mp.get_context('spawn')) as pool:
-            return list(pool.map(_worker, tasks, chunksize=1))
+            stream=pool.map(_worker, tasks, chunksize=1)
+            if result_callback is None:return list(stream)
+            for result in stream:result_callback(result)
+            return []
     results = []
     pending_tasks = iter(tasks)
     cpu_sets=tasks[0].get('config',{}).get('cpu_sets') or [None]*len(devices)
+    slots=[(devices[index % len(devices)],cpu_sets[index % len(devices)])
+           for index in range(min(len(tasks),len(devices)*workers_per_gpu))]
     with ExitStack() as stack:
         executors = [stack.enter_context(ProcessPoolExecutor(
             max_workers=1, mp_context=mp.get_context('spawn'),
-            initializer=_init_worker, initargs=(device,cpu_sets[index])))
-            for index,device in enumerate(devices[:len(tasks)])]
+            initializer=_init_worker, initargs=(device,cpu_set)))
+            for device,cpu_set in slots]
         inflight = {executor.submit(_worker, next(pending_tasks)): executor for executor in executors}
         try:
             while inflight:
                 done, _ = wait(inflight, return_when=FIRST_COMPLETED)
                 for future in done:
                     executor = inflight.pop(future)
-                    results.append(future.result())
+                    result=future.result()
+                    if result_callback is None:results.append(result)
+                    else:result_callback(result)
                     task = next(pending_tasks, None)
                     if task is not None:
                         inflight[executor.submit(_worker, task)] = executor
@@ -336,12 +358,15 @@ _SCENE_CACHE = None
 
 
 def _worker(task):
-    """Process one sector sequentially using this pinned process's static scene."""
+    """Process a sector or one original UE chunk using a private cached scene."""
     global _SCENE_CACHE
     start_time=time.perf_counter()
     timings={key:0. for key in ('rtsetup','solve','transfer','stats','synthesis','write','hash')}
     config=task['config']; geometry=Path(task['geometry']).resolve()
     output=Path(task['output']); sector=task['sector']
+    batch_task='ue_start' in task or 'ue_stop' in task
+    if batch_task and not ('ue_start' in task and 'ue_stop' in task):
+        raise ValueError('Batch task requires both ue_start and ue_stop')
     flush_batches=config.get('flush_batches',8)
     if flush_batches < 1:raise ValueError('flush_batches must be positive')
     compression=config.get('raw_compression','compressed')
@@ -382,33 +407,67 @@ def _worker(task):
             if unsupported:
                 raise RuntimeError(f'Sionna RT {rt.__version__} lacks required solver parameters {sorted(unsupported)}; '
                                    'use a matching tested environment, never silently drop physics flags')
-        manifest_text=(geometry/'geometry-manifest.json').read_text()
-        manifest=json.loads(manifest_text)
         scene_config={key:config.get(key) for key in ('variant','carrier_hz','bandwidth_hz','num_antennas','tx_pattern','terrain_scattering')}
-        cache_key=(str(geometry),manifest_text,json.dumps(scene_config,sort_keys=True))
-        cache_hit=_SCENE_CACHE is not None and _SCENE_CACHE['key']==cache_key
+        manifest_path=geometry/'geometry-manifest.json'
+        if batch_task:
+            # Batch orchestration freezes this identity/hash for the run. Reuse a
+            # process-local parsed scene without rereading a large manifest per UE batch.
+            identity=manifest_path.stat()
+            identity=(identity.st_dev,identity.st_ino,identity.st_size,identity.st_mtime_ns,identity.st_ctime_ns)
+            if identity!=tuple(task['manifest_identity']):
+                raise RuntimeError('Geometry manifest changed during batch execution')
+            cache_key=(str(geometry),identity,task['manifest_sha256'],json.dumps(scene_config,sort_keys=True))
+            cache_hit=_SCENE_CACHE is not None and _SCENE_CACHE['key']==cache_key
+            if not cache_hit:
+                manifest_raw=manifest_path.read_bytes()
+                if hashlib.sha256(manifest_raw).hexdigest()!=task['manifest_sha256']:
+                    raise RuntimeError('Geometry manifest hash changed during batch execution')
+                manifest_text=manifest_raw.decode('utf-8')
+        else:
+            manifest_text=manifest_path.read_text()
+            cache_key=(str(geometry),manifest_text,json.dumps(scene_config,sort_keys=True))
+            cache_hit=_SCENE_CACHE is not None and _SCENE_CACHE['key']==cache_key
         if not cache_hit:
             _SCENE_CACHE=None
-            scene=build_scene(geometry,manifest,config)
+            scene=build_scene(geometry,json.loads(manifest_text),config)
             _SCENE_CACHE={'key':cache_key,'scene':scene}
         else:scene=_SCENE_CACHE['scene']
         if scene.transmitters or scene.receivers:
             raise RuntimeError('Cached worker scene contains stale radio devices')
         positions=np.load(output/'ue_positions.npy',mmap_mode='r',allow_pickle=False)
-        folder=output/'raw'/f"sector-{task['index']:03d}"; folder.mkdir(parents=True,exist_ok=False)
+        folder=output/'raw'/f"sector-{task['index']:03d}"
+        if not batch_task:folder.mkdir(parents=True,exist_ok=False)
+        elif not folder.is_dir():raise RuntimeError('Batch sector output was not prepared')
         orientation=[math.radians(float(sector['azimuth_deg'])),math.radians(float(sector['downtilt_deg'])),0.]
         # The outer finally also covers partial device-add failures.
         scene.add(rt.Transmitter('tx',list(map(float,sector['position_m'])),orientation=orientation,power_dbm=config['tx_power_dbm']))
         solver=rt.PathSolver(deterministic=True); options=solver_options(config,task['index'])
         _,frequencies=frequency_plan(config['bandwidth_hz'],config['n_fft'],config['n_sc'],config['convention'])
-        H=np.lib.format.open_memmap(folder/'csi.npy',mode='w+',dtype=np.complex64,
-                                    shape=(len(positions),1,config['num_antennas'],config['n_sc']))
-        gain=np.zeros(len(positions)); reference=np.full(len(positions),np.nan)
-        counts=np.zeros(len(positions),np.int32); clipped=np.zeros(len(positions),np.int32)
-        if config.get('async_write',False):writer=ThreadPoolExecutor(max_workers=1)
+        if batch_task:
+            first,last=task['ue_start'],task['ue_stop']
+            if not (isinstance(first,int) and isinstance(last,int) and
+                    0<=first<last<=len(positions) and first%config['chunk']==0 and
+                    last==min(first+config['chunk'],len(positions))):
+                raise ValueError('Batch task does not match the original UE chunk boundaries')
+            if (folder/f'paths-{first:07d}-{last:07d}.npz').exists():
+                raise FileExistsError('Batch path artifact already exists; refusing duplicate task overwrite')
+            H=np.lib.format.open_memmap(folder/'csi.npy',mode='r+')
+            if H.dtype!=np.complex64 or H.shape!=(len(positions),1,config['num_antennas'],config['n_sc']):
+                raise ValueError('Prepared batch CSI array has unexpected shape/dtype')
+        else:
+            first,last=0,len(positions)
+            H=np.lib.format.open_memmap(folder/'csi.npy',mode='w+',dtype=np.complex64,
+                                        shape=(len(positions),1,config['num_antennas'],config['n_sc']))
+        n_local=last-first
+        gain=np.zeros(n_local); reference=np.full(n_local,np.nan)
+        counts=np.zeros(n_local,np.int32); clipped=np.zeros(n_local,np.int32)
+        # Independent batch tasks save synchronously before returning. Process
+        # concurrency overlaps other batches; no per-task executor/thread churn.
+        if config.get('async_write',False) and not batch_task:writer=ThreadPoolExecutor(max_workers=1)
         timings['rtsetup']+=time.perf_counter()-setup_start
-        for batch_index,start in enumerate(range(0,len(positions),config['chunk'])):
-            stop=min(start+config['chunk'],len(positions)); names=[f'rx_{i}' for i in range(start,stop)]
+        for batch_index,start in enumerate(range(first,last,config['chunk'])):
+            stop=min(start+config['chunk'],last); local=slice(start-first,stop-first)
+            names=[f'rx_{i}' for i in range(start,stop)]
             try:
                 scene.add([rt.Receiver(name,list(map(float,pos))) for name,pos in zip(names,positions[start:stop])])
                 tick=time.perf_counter(); paths=solver(scene,**options)
@@ -417,10 +476,10 @@ def _worker(task):
                 raw_a,a,tau,valid=extract_coefficients(paths,config.get('coefficient_mode','raw-passband'))
                 timings['transfer']+=time.perf_counter()-tick
                 tick=time.perf_counter()
-                gain[start:stop],reference[start:stop],counts[start:stop]=path_statistics(a,tau,valid,config['significant_db'])
+                gain[local],reference[local],counts[local]=path_statistics(a,tau,valid,config['significant_db'])
                 timings['stats']+=time.perf_counter()-tick
                 tick=time.perf_counter()
-                cfr,clipped[start:stop]=synthesize_cfr(a,tau,valid,frequencies,config['n_fft'],config['bandwidth_hz'],config['convention'],
+                cfr,clipped[local]=synthesize_cfr(a,tau,valid,frequencies,config['n_fft'],config['bandwidth_hz'],config['convention'],
                                                      config.get('normalization'),config.get('delay_window'))
                 native_check=None
                 if config.get('check_native_cfr',False):
@@ -447,15 +506,31 @@ def _worker(task):
                             native_cfr_check=native_check)
                 if writer is None:record_write(_save_path_batch(folder/filename,raw,compression),record)
                 else:pending=(writer.submit(_save_path_batch,folder/filename,raw,compression),record)
-                if (batch_index+1)%flush_batches==0:
+                if not batch_task and (batch_index+1)%flush_batches==0:
                     tick=time.perf_counter(); H.flush(); timings['write']+=time.perf_counter()-tick
-                print(f"[{sector['id']}] {stop}/{len(positions)} RX; paths={int(valid.sum())}",flush=True)
+                if not batch_task:
+                    print(f"[{sector['id']}] {stop}/{len(positions)} RX; paths={int(valid.sum())}",flush=True)
                 del paths,raw_a,a,tau,valid,cfr,raw
             finally:
                 # A failed list add can leave a prefix registered in the scene.
                 scene.remove(names)
         finish_write()
         if writer is not None:writer.shutdown(wait=True); writer=None
+        execution=dict(pid=os.getpid(),cuda_visible_devices=os.environ.get('CUDA_VISIBLE_DEVICES'),
+                       variant=mi.variant(),scene_cache_hit=cache_hit,
+                       workers_per_gpu=config.get('workers_per_gpu',1),
+                       task_granularity='batch' if batch_task else 'sector',
+                       cpu_affinity=sorted(os.sched_getaffinity(0)) if hasattr(os,'sched_getaffinity') else None)
+        if batch_task:
+            # Close this mapping after its disjoint slice write; parent performs
+            # the final flush/hash only after every task and worker has succeeded.
+            del H; H=None
+            timings['total']=time.perf_counter()-start_time
+            batches[0]['execution']=execution
+            return dict(index=task['index'],folder=str(folder),sector=sector,
+                        start=first,stop=last,batch=batches[0],gain=gain,reference=reference,
+                        counts=counts,clipped=clipped,seconds=timings['total'],timings=timings,
+                        execution=execution,versions={'sionna_rt':rt.__version__,'mitsuba':mi.__version__})
         tick=time.perf_counter(); H.flush(); del H; H=None
         np.savez(folder/'link_stats.npz',path_gain_linear=gain,tau_ref_s=reference,path_counts=counts,delay_window_clipped=clipped,
                  no_path_found=counts==0)
@@ -468,6 +543,7 @@ def _worker(task):
                      timing_note='Host wall times; async write overlaps compute, lazy device work may be charged to transfer. Total excludes metadata JSON and cleanup.',
                      execution={'pid':os.getpid(),'cuda_visible_devices':os.environ.get('CUDA_VISIBLE_DEVICES'),
                                 'variant':mi.variant(),'scene_cache_hit':cache_hit,
+                                  'workers_per_gpu':config.get('workers_per_gpu',1),
                                  'cpu_affinity':sorted(os.sched_getaffinity(0)) if hasattr(os,'sched_getaffinity') else None},
                      csi_axes=['ue','rx_ant','tx_ant','frequency'],csi_sha256=csi_digest)
         write_json(folder/'metadata.json',summary)
@@ -481,7 +557,9 @@ def _worker(task):
             if writer is not None:writer.shutdown(wait=True)
         finally:
             try:
-                if H is not None:H.flush()
+                if H is not None:
+                    if not batch_task:H.flush()
+                    del H; H=None
             finally:
                 if scene is not None:
                     try:
@@ -489,6 +567,119 @@ def _worker(task):
                     except BaseException:
                         _SCENE_CACHE=None
                         raise
+
+
+def run_batch_tasks(sector_tasks, workers, devices, workers_per_gpu=1):
+    """Schedule original UE chunks independently, then finalize each sector once.
+
+    Only one compact result per worker slot is in flight. Workers own distinct
+    CSI row ranges and NPZ filenames; only this parent writes sector metadata
+    and full-UE statistics. Inputs must remain immutable until this run ends.
+    """
+    if not devices or workers!=1:
+        raise ValueError('Batch scheduling requires explicit GPUs and workers=1')
+    if isinstance(workers_per_gpu,bool) or not isinstance(workers_per_gpu,int) or workers_per_gpu<1:
+        raise ValueError('workers_per_gpu must be a positive integer')
+    if not sector_tasks:return []
+    config=sector_tasks[0]['config']; output=Path(sector_tasks[0]['output'])
+    if workers_per_gpu>1 and config.get('cpu_sets'):
+        raise ValueError('cpu_sets cannot be combined with workers_per_gpu > 1')
+    geometry=Path(sector_tasks[0]['geometry']).resolve()
+    if any(task['config']!=config or Path(task['output'])!=output or
+           Path(task['geometry']).resolve()!=geometry for task in sector_tasks):
+        raise ValueError('Batch sectors must share configuration, output and geometry')
+    indices=[task['index'] for task in sector_tasks]
+    if len(set(indices))!=len(indices):raise ValueError('Duplicate sector task index')
+    positions=np.load(output/'ue_positions.npy',mmap_mode='r',allow_pickle=False)
+    n=len(positions);chunk=config['chunk']
+    if n<1 or chunk<1:raise ValueError('Batch scheduling needs nonempty UE input and positive chunk')
+    manifest_path=geometry/'geometry-manifest.json';identity=manifest_path.stat()
+    identity=(identity.st_dev,identity.st_ino,identity.st_size,identity.st_mtime_ns,identity.st_ctime_ns)
+    manifest_digest=sha256(manifest_path)
+    ranges=[(start,min(start+chunk,n)) for start in range(0,n,chunk)]
+    states={}
+    for task in sector_tasks:
+        folder=output/'raw'/f"sector-{task['index']:03d}"
+        folder.mkdir(parents=True,exist_ok=False)
+        H=np.lib.format.open_memmap(folder/'csi.npy',mode='w+',dtype=np.complex64,
+                                   shape=(n,1,config['num_antennas'],config['n_sc']))
+        H.flush();del H
+        states[task['index']]=dict(task=task,folder=folder,gain=np.zeros(n),
+            reference=np.full(n,np.nan),counts=np.zeros(n,np.int32),clipped=np.zeros(n,np.int32),
+            seen=set(),batches=[],executions={},versions=None,timings={},finished_ues=0)
+    # Batch-major ordering feeds several sectors immediately, but unlike sector
+    # granularity the number of worker slots is capped by batches, not sectors.
+    tasks=[dict(task,ue_start=start,ue_stop=stop,manifest_identity=identity,
+                manifest_sha256=manifest_digest)
+           for start,stop in ranges for task in sector_tasks]
+    began=time.perf_counter()
+
+    def consume(result):
+        state=states.get(result['index'])
+        if state is None:raise ValueError('Batch result has unknown sector')
+        lo,hi=result['start'],result['stop'];record=result['batch']
+        if not (isinstance(lo,int) and isinstance(hi,int) and 0<=lo<hi<=n and
+                lo%chunk==0 and hi==min(lo+chunk,n)):
+            raise ValueError('Batch result range differs from original chunk boundaries')
+        if lo in state['seen']:raise ValueError('Duplicate completed batch range')
+        if Path(result['folder'])!=state['folder'] or result['sector']!=state['task']['sector']:
+            raise ValueError('Batch result refers to another output or sector')
+        if record['start']!=lo or record['stop']!=hi or record['file']!=f'paths-{lo:07d}-{hi:07d}.npz':
+            raise ValueError('Batch metadata range or filename mismatch')
+        if not (state['folder']/record['file']).is_file() or not record.get('sha256'):
+            raise ValueError('Batch path artifact was not completed')
+        for key in ('gain','reference','counts','clipped'):
+            values=np.asarray(result[key])
+            if values.shape!=(hi-lo,):raise ValueError('Unexpected compact batch statistics shape')
+            if key in ('gain','counts','clipped') and (not np.isfinite(values).all() or np.any(values<0)):
+                raise ValueError('Invalid compact batch statistics')
+            state[key][lo:hi]=values
+        execution=result['execution']
+        if record.get('execution')!=execution:raise ValueError('Batch execution provenance mismatch')
+        state['seen'].add(lo);state['batches'].append(record)
+        state['executions'][execution['pid']]=execution
+        if state['versions'] is None:state['versions']=result['versions']
+        elif state['versions']!=result['versions']:raise ValueError('Batch workers use different backend versions')
+        for key,value in result['timings'].items():
+            state['timings'][key]=state['timings'].get(key,0.)+value
+        state['finished_ues']+=hi-lo
+        # A cumulative count of successful, hashed batches, never an out-of-order
+        # global stop index. Progress therefore cannot overstate completion.
+        paths=int(record['diagnostics']['returned_valid_paths'])
+        print(f"[{state['task']['sector']['id']}] {state['finished_ues']}/{n} RX; paths={paths}; batch={lo}:{hi}",flush=True)
+
+    run_sector_tasks(tasks,workers,devices,workers_per_gpu,result_callback=consume)
+    wall=time.perf_counter()-began
+    expected={start for start,_ in ranges}
+    if any(state['seen']!=expected for state in states.values()):
+        raise RuntimeError('Missing UE batches; refusing sector finalization or feedback export')
+    results=[]
+    for index in indices:
+        state=states[index];folder=state['folder'];task=state['task'];sector=task['sector']
+        tick=time.perf_counter()
+        H=np.lib.format.open_memmap(folder/'csi.npy',mode='r+');H.flush();del H
+        np.savez(folder/'link_stats.npz',path_gain_linear=state['gain'],tau_ref_s=state['reference'],
+                 path_counts=state['counts'],delay_window_clipped=state['clipped'],
+                 no_path_found=state['counts']==0)
+        state['timings']['write']=state['timings'].get('write',0.)+time.perf_counter()-tick
+        tick=time.perf_counter();digest=sha256(folder/'csi.npy')
+        state['timings']['hash']=state['timings'].get('hash',0.)+time.perf_counter()-tick
+        records=sorted(state['batches'],key=lambda batch:batch['start'])
+        executions=[state['executions'][pid] for pid in sorted(state['executions'])]
+        representative=dict(records[0]['execution'])
+        representative['task_granularity']='batch'
+        representative['worker_pids']=[execution['pid'] for execution in executions]
+        orientation=[math.radians(float(sector['azimuth_deg'])),math.radians(float(sector['downtilt_deg'])),0.]
+        summary=dict(sector=sector,solver_options=solver_options(config,index),orientation_rad=orientation,
+            config=config,batches=records,versions=state['versions'],seconds=wall,timings=state['timings'],
+            timing_note='Batch workers overlap: timings are summed worker wall times, not elapsed GPU time. seconds is shared scheduler wall time. CSI flush/hash and sector metadata are finalized by parent only.',
+            execution=representative,worker_executions=executions,
+            batch_output_policy='Disjoint CSI row mmap writes; unique synchronous NPZ per task; parent final flush/hash/stats after every batch and worker succeeded. async_write/flush_batches apply only to sector mode.',
+            csi_axes=['ue','rx_ant','tx_ant','frequency'],csi_sha256=digest)
+        write_json(folder/'metadata.json',summary)
+        results.append(dict(index=index,folder=str(folder),sector=sector,seconds=wall,
+                            timings=state['timings'],execution=representative,worker_executions=executions))
+    return results
 
 
 def export_feedback(output, results, positions, config):
@@ -601,8 +792,10 @@ def main(argv=None):
     p.add_argument('--output',type=Path,default=ROOT/'data/csi/city-1km-feedback')
     p.add_argument('--chunk',type=int,default=32)
     p.add_argument('--samples-per-src',type=int,default=100000,help='Fixed ray directions per TX source per call; never scaled by RX count')
-    p.add_argument('--workers',type=int,default=1,help='Unpinned spawn processes; prefer --gpus for explicit one-process-per-GPU scheduling')
-    p.add_argument('--gpus',nargs='+',help='Explicit CUDA device IDs/UUIDs; one persistent process per device, respects inherited CUDA_VISIBLE_DEVICES')
+    p.add_argument('--workers',type=int,default=1,help='Unpinned spawn processes; with --gpus leave 1 and use --workers-per-gpu for explicit sharing')
+    p.add_argument('--gpus',nargs='+',help='Unique allocated CUDA IDs/UUIDs; persistent GPU-pinned processes, respects inherited CUDA_VISIBLE_DEVICES')
+    p.add_argument('--workers-per-gpu',type=int,default=1,help='Persistent task processes per selected GPU; default 1, >1 shares GPU memory and cannot combine with --cpu-sets')
+    p.add_argument('--task-granularity',choices=['sector','batch'],default='sector',help='Sector: original whole-sector tasks. Batch: original UE chunks scheduled independently across explicit GPU slots; same per-sector seed and chunk boundaries.')
     p.add_argument('--cpu-sets',nargs='+',help='Optional per-GPU CPU affinity, e.g. 0-11 12-23 24-47; Linux only, one set per --gpus entry')
     p.add_argument('--raw-compression',choices=['compressed','stored'],default='compressed',help='Same arrays: compressed saves disk, stored removes ZIP compression CPU cost')
     p.add_argument('--async-write',action='store_true',help='Overlap one bounded path-file write with the next batch compute')
@@ -635,7 +828,7 @@ def main(argv=None):
     if args.check_native_cfr and (args.coefficient_mode!='physical-baseband' or args.delay_window!='none'):
         p.error('--check-native-cfr requires physical-baseband and no delay window')
     if not math.isfinite(args.native_cfr_nmse_tolerance) or args.native_cfr_nmse_tolerance<=0:p.error('Invalid native CFR tolerance')
-    for key in ['chunk','samples_per_src','workers','max_num_paths_per_src','num_antennas','n_fft','n_sc','flush_batches','export_chunk']:
+    for key in ['chunk','samples_per_src','workers','workers_per_gpu','max_num_paths_per_src','num_antennas','n_fft','n_sc','flush_batches','export_chunk']:
         if getattr(args,key)<1:p.error(f'{key} must be positive')
     if args.max_depth<0 or args.seed<0 or not math.isfinite(args.significant_db) or args.significant_db<0:p.error('Invalid depth, seed or significant path threshold')
     if not math.isfinite(args.carrier_hz) or args.carrier_hz<=0 or not math.isfinite(args.tx_power_dbm):p.error('Invalid carrier or TX power')
@@ -645,8 +838,11 @@ def main(argv=None):
     if not math.isfinite(args.disk_reserve_gib) or args.disk_reserve_gib<0:p.error('disk-reserve-gib must be finite and nonnegative')
     try: devices=selected_devices(args.gpus)
     except ValueError as exc:p.error(str(exc))
+    if args.task_granularity=='batch' and not devices:p.error('--task-granularity batch requires --gpus')
     if devices and not args.variant.startswith('cuda'):p.error('--gpus requires a CUDA Mitsuba variant')
-    if devices and args.workers!=1:p.error('--gpus already creates one worker per device; leave --workers at 1')
+    if devices and args.workers!=1:p.error('--gpus manages pinned workers; leave --workers at 1 and use --workers-per-gpu')
+    if args.workers_per_gpu>1 and not devices:p.error('--workers-per-gpu > 1 requires --gpus')
+    if args.workers_per_gpu>1 and args.cpu_sets:p.error('--workers-per-gpu > 1 cannot combine with --cpu-sets')
     if args.cpu_sets:
         if not devices or len(args.cpu_sets)!=len(devices):p.error('--cpu-sets needs one entry per GPU')
         try:cpu_sets=[parse_cpu_set(spec) for spec in args.cpu_sets]
@@ -726,7 +922,9 @@ def main(argv=None):
     tasks=[dict(geometry=str(geometry),output=str(output),index=i,sector=s,config=config) for i,s in enumerate(sectors)]
     started=time.perf_counter()
     try:
-        results=run_sector_tasks(tasks,args.workers,devices)
+        if args.task_granularity=='batch':
+            results=run_batch_tasks(tasks,args.workers,devices,args.workers_per_gpu)
+        else:results=run_sector_tasks(tasks,args.workers,devices,args.workers_per_gpu)
         results.sort(key=lambda r:r['index'])
         counts=export_feedback(output,results,positions,config)
         report.update(status='complete',counts=counts,seconds=time.perf_counter()-started,raw_sectors=results)

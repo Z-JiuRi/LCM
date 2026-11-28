@@ -1,6 +1,6 @@
 # LCMAgent 项目协作说明
 
-更新：2026-11-24。
+更新：2026-11-29。
 
 ## 项目现状与目录职责
 
@@ -24,7 +24,16 @@ CSI 几何与结果默认输出到仓库级 `data/csi/`（按需生成，目前�
 
 Python 统一使用 Conda `lcm`，不创建项目 `.venv` 或另装一套 Python 环境。前端构建仍使用 Node.js/npm。
 
-从仓库根目录运行：
+所有 `vipa-*` 服务器均挂载同一个 `/nfs5`。SSH 登录后，在共享项目目录 `/nfs5/zxd/Huawei/LCM` 中执行项目操作，服务器统一使用 Conda 环境 `/nfs5/zxd/.envs/miniconda3/envs/lcm`。对该项目目录的文件修改会经由共享挂载反映到其他 `vipa-*` 服务器。
+
+```sh
+cd /nfs5/zxd/Huawei/LCM
+conda activate /nfs5/zxd/.envs/miniconda3/envs/lcm
+```
+
+通过非交互式 SSH 运行 Python 时，可直接使用 `/nfs5/zxd/.envs/miniconda3/envs/lcm/bin/python`。
+
+本地从仓库根目录运行：
 
 ```sh
 conda activate lcm

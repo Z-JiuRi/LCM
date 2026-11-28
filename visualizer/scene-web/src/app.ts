@@ -1,6 +1,6 @@
 import './app.css';
 import { CityViewport, measureRTBatch } from './city-viewport';
-import type { AvailableRTManifest, CatalogEntry, CityData, InspectObject, Layer, RTBatch, RTManifest, UESampling } from './types';
+import type { AvailableRTManifest, CatalogEntry, CityData, InspectObject, Layer, RTBatch, RTManifest, UESampling, RTSelection } from './types';
 
 const $ = <T extends HTMLElement = HTMLElement>(selector: string) =>
   document.querySelector<T>(selector)!;
@@ -47,7 +47,7 @@ async function loadPositions(sampling: UESampling, signal: AbortSignal): Promise
 function inspector(object: InspectObject | null) {
   $('#focus').toggleAttribute('disabled', !object);
   if (!object) {
-    $('#inspector').innerHTML = '<p class="note">点击建筑、植被或 BS 查看属性。</p>';
+    $('#inspector').innerHTML = '<p class="note">点击建筑、植被、BS 或已计算 UE 查看属性；点击 BS / UE 可加载对应全部已存路径。</p>';
     return;
   }
   const planning = object.radioPlanning;
@@ -117,7 +117,7 @@ async function start() {
           <div><button id="fit">适配</button><button id="focus" disabled>聚焦选择</button><button id="capture">PNG 截图</button></div>
         </div>
         <div id="stage"><div id="loading" role="status">正在加载场景…</div></div>
-        <p class="stage-help">左键旋转 · 滚轮缩放 · 中键 / 右键平移 · 点击对象查看属性</p>
+        <p class="stage-help">左键旋转 · 滚轮缩放 · 中键 / 右键平移 · 点击对象查看属性 · 点击 BS / UE 查看其全部已存路径</p>
         <p id="stats" class="note"></p>
         <p class="note">源植被为简化体，合成树非实测植被；蓝色 UE 点为候选采样位置，非真实订户或 RT 结果。</p>
       </section>
@@ -127,7 +127,9 @@ async function start() {
           <p class="note rt-scope">只显示已保存运行的采样结果，不代表全城传播、覆盖或容量已验证。</p>
           <p id="rt-availability" class="note" role="status">等待场景加载…</p>
           <div class="rt-controls">
-            <label class="rt-toggle"><input id="rt-paths" type="checkbox" disabled><span>显示全部已计算RT路径</span></label>
+            <label class="rt-sector">路径范围<select id="rt-scope" disabled><option value="all">全部已存结果</option><option value="bs" disabled>所选 BS 的全部扇区</option><option value="ue" disabled>所选 UE 的全部扇区</option></select></label>
+            <p id="rt-selection" class="note" role="status">点击 BS 或已计算 UE 选择路径范围；初始不加载路径。</p>
+            <label class="rt-toggle"><input id="rt-paths" type="checkbox" disabled><span>显示所选范围全部已存路径</span></label>
             <label class="rt-sector">路径扇区<select id="rt-sector" disabled><option value="">全部已计算扇区</option></select></label>
             <label class="rt-toggle"><input id="rt-coverage" type="checkbox" disabled><span>显示功率参考 · 仅采样点</span></label>
           </div>
@@ -171,6 +173,9 @@ async function start() {
   let rtVersion = 0;
   let rtState: 'off' | 'loading' | 'paused' | 'complete' | 'error' = 'off';
   let rtDisplayBytes = 0;
+  let rtSelection: RTSelection | null = null;
+  let rtExpectedPaths: number | null = null;
+  const rtScope = $<HTMLSelectElement>('#rt-scope');
   const rtPaths = $<HTMLInputElement>('#rt-paths');
   const rtCoverage = $<HTMLInputElement>('#rt-coverage');
   const rtSector = $<HTMLSelectElement>('#rt-sector');
@@ -181,7 +186,7 @@ async function start() {
     const progress = $<HTMLProgressElement>('#rt-progress');
     progress.max = Math.max(1, counts.rtBatchTotal);
     progress.value = counts.rtBatchCount;
-    $('#rt-counts').textContent = `${message} · ${format(counts.rtBatchCount)} / ${format(counts.rtBatchTotal)} 批次 · ${format(counts.rtPathCount)} 路径 · ${format(counts.rtSegmentCount)} 线段`;
+    $('#rt-counts').textContent = `${message} · ${format(counts.rtBatchCount)} / ${format(counts.rtBatchTotal)} 批次 · ${format(counts.rtPathCount)}${rtExpectedPaths === null ? '' : ` / ${format(rtExpectedPaths)}`} 路径 · ${format(counts.rtSegmentCount)} 线段`;
     $('#rt-focus').toggleAttribute('disabled', counts.rtPathCount === 0 && counts.rtTXCount === 0 && counts.rtCoverageCount === 0);
   }
 
@@ -192,6 +197,7 @@ async function start() {
     viewport.clearRTPaths();
     rtState = 'off';
     rtDisplayBytes = 0;
+    rtExpectedPaths = null;
     $('#rt-warning').hidden = true;
     $('#rt-path-progress').hidden = true;
     updateRTProgress('未启用');
@@ -201,6 +207,11 @@ async function start() {
     stopRTPaths();
     viewport.clearRTCoverage();
     rtManifest = undefined;
+    rtSelection = null;
+    viewport.setRTSelectionPositions([]);
+    rtScope.value = 'all'; rtScope.disabled = true;
+    for (const option of Array.from(rtScope.options)) if (option.value !== 'all') option.disabled = true;
+    $('#rt-selection').textContent = '点击 BS 或已计算 UE 选择路径范围；初始不加载路径。';
     rtPaths.checked = rtCoverage.checked = false;
     rtPaths.disabled = rtCoverage.disabled = rtSector.disabled = true;
     rtSector.innerHTML = '<option value="">全部已计算扇区</option>';
@@ -225,18 +236,23 @@ async function start() {
         $('#rt-availability').textContent = manifest.reason || '此城市没有可展示的已计算 RT 结果。';
         return;
       }
-      if (!Array.isArray(manifest.batches) || !manifest.coverage || !Array.isArray(manifest.coverage.positions) || !Array.isArray(manifest.coverage.gain_db) || !Array.isArray(manifest.notes)
+      if (!Array.isArray(manifest.batches) || !Array.isArray(manifest.sectors) || !manifest.coverage || !Array.isArray(manifest.coverage.positions) || !Array.isArray(manifest.coverage.gain_db) || !Array.isArray(manifest.notes)
         || !Number.isSafeInteger(manifest.ue_count) || manifest.ue_count < 0 || !Number.isSafeInteger(manifest.sector_count) || manifest.sector_count < 0
-        || !manifest.batches.every(batch => typeof batch.url === 'string' && Number.isSafeInteger(batch.batch_index)))
-        throw new Error('RT 索引格式不匹配');
+        || manifest.coverage.positions.length !== manifest.ue_count || manifest.coverage.gain_db.length !== manifest.ue_count
+        || manifest.sectors.length !== manifest.sector_count
+        || !manifest.sectors.every(sector => Number.isSafeInteger(sector.sector_index) && sector.sector_index >= 0 && typeof sector.bs_id === 'string' && Array.isArray(sector.tx_position) && sector.tx_position.length === 3 && sector.tx_position.every(Number.isFinite))
+        || new Set(manifest.sectors.map(sector => sector.sector_index)).size !== manifest.sectors.length
+        || !manifest.batches.every(batch => typeof batch.url === 'string' && Number.isSafeInteger(batch.batch_index) && Number.isSafeInteger(batch.start) && Number.isSafeInteger(batch.stop) && batch.start >= 0 && batch.start < batch.stop && batch.stop <= manifest.ue_count && manifest.sectors.some(sector => sector.sector_index === batch.sector_index && sector.sector_id === batch.sector_id)))
+        throw new Error('RT 索引格式不匹配；需要提供完整扇区身份和UE批次范围');
+      viewport.setRTSelectionPositions(manifest.coverage.positions);
       rtManifest = manifest;
-      const sectors = [...new Set(manifest.batches.map(batch => String(batch.sector_id)))];
-      rtSector.innerHTML = '<option value="">全部已计算扇区</option>' + sectors.map(id => `<option value="${escape(id)}">${escape(id)}</option>`).join('');
-      rtSector.disabled = manifest.batches.length === 0;
+      rtScope.disabled = manifest.batches.length === 0;
+      refreshRTScope();
       rtPaths.disabled = manifest.batches.length === 0;
       rtCoverage.disabled = manifest.coverage.positions.length === 0;
-      $('#rt-availability').textContent = `已保存 ${format(manifest.batches.length)} 个批次；默认不加载路径。`;
-      $('#rt-run').innerHTML = `<strong>${escape(manifest.run_label)}</strong><br>运行范围：${escape(manifest.scope)}<br>${format(manifest.ue_count)} 个 RT 采样 UE / ${format(manifest.sector_count)} 个已计算扇区；不是全城结果。`;
+      const savedPaths = manifest.batches.every(batch => Number.isSafeInteger(batch.path_count) && batch.path_count! >= 0) ? manifest.batches.reduce((sum, batch) => sum + batch.path_count!, 0) : null;
+      $('#rt-availability').textContent = `已保存 ${format(manifest.batches.length)} 个批次${savedPaths === null ? '' : `、${format(savedPaths)} 条路径`}；点击 BS / UE 查看对应全部路径。`;
+      $('#rt-run').innerHTML = `<strong>${escape(manifest.run_label)}</strong><br>运行范围：${escape(manifest.scope)}<br>${format(manifest.ue_count)} 个 RT 采样 UE / ${format(manifest.sector_count)} 个已计算扇区；只表示本次已存采样结果。`;
       $('#rt-notes').hidden = manifest.notes.length === 0;
       $('#rt-notes ul').innerHTML = manifest.notes.map(note => `<li>${escape(note)}</li>`).join('');
     } catch (error) {
@@ -245,10 +261,38 @@ async function start() {
     }
   }
 
-  function confirmMoreRT(bytes: number, signal: AbortSignal, load: number): Promise<boolean> {
+  function scopeSectors() {
+    if (!rtManifest) return [];
+    const selection = rtSelection;
+    return rtScope.value === 'bs' && selection?.kind === 'bs'
+      ? rtManifest.sectors.filter(sector => sector.bs_id === selection.bsId)
+      : rtManifest.sectors;
+  }
+
+  function scopeLabel() {
+    if (rtScope.value === 'bs' && rtSelection?.kind === 'bs') return `BS ${rtSelection.bsId} 的全部已存扇区`;
+    if (rtScope.value === 'ue' && rtSelection?.kind === 'ue') return `UE #${rtSelection.ueIndex} 的全部已存扇区`;
+    return '本次运行全部已存路径';
+  }
+
+  function refreshRTScope() {
+    const sectors = scopeSectors(), previous = rtSector.value;
+    rtSector.innerHTML = '<option value="">所选范围全部扇区</option>' + sectors.map(sector => `<option value="${escape(sector.sector_index)}">${escape(sector.sector_id)}</option>`).join('');
+    rtSector.value = sectors.some(sector => String(sector.sector_index) === previous) ? previous : '';
+    rtSector.disabled = !sectors.length;
+    for (const option of Array.from(rtScope.options)) {
+      if (option.value === 'bs') option.disabled = rtSelection?.kind !== 'bs';
+      if (option.value === 'ue') option.disabled = rtSelection?.kind !== 'ue';
+    }
+    const selected = rtSelection?.kind === 'bs' ? `所选 BS：${rtSelection.bsId}`
+      : rtSelection?.kind === 'ue' ? `所选 UE：#${rtSelection.ueIndex} · ${rtSelection.position.map(format).join(' / ')} m` : '尚未选择 BS / UE';
+    $('#rt-selection').textContent = `${selected}；路径范围：${scopeLabel()}。扇区筛选可进一步缩小范围。`;
+  }
+
+  function confirmMoreRT(bytes: number, signal: AbortSignal, load: number, initialMessage?: string): Promise<boolean> {
     rtState = 'paused';
     $('#rt-warning').hidden = false;
-    $('#rt-warning-text').textContent = `显示数据估算将达 ${format(bytes / 1024 / 1024)} MiB（不含 JSON 解析等临时内存）。已暂停，尚未加载全部；继续可能增加内存占用。也可取消勾选路径释放资源。`;
+    $('#rt-warning-text').textContent = initialMessage ?? `显示数据估算将达 ${format(bytes / 1024 / 1024)} MiB（不含 JSON 解析等临时内存）。已暂停，尚未加载全部；继续可能增加内存占用。也可取消勾选路径释放资源。`;
     updateRTProgress('等待确认，当前仅为部分路径');
     return new Promise(resolve => {
       const button = $<HTMLButtonElement>('#rt-continue');
@@ -272,7 +316,14 @@ async function start() {
     const manifest = rtManifest;
     if (!rtPaths.checked || !manifest) return;
     const sector = rtSector.value;
-    const batches = manifest.batches.filter(batch => !sector || String(batch.sector_id) === sector);
+    const selectedUE = rtScope.value === 'ue' && rtSelection?.kind === 'ue' ? rtSelection.ueIndex : null;
+    const sectorIndices = new Set(scopeSectors().map(item => item.sector_index));
+    const batches = manifest.batches.filter(batch => sectorIndices.has(batch.sector_index)
+      && (!sector || String(batch.sector_index) === sector)
+      && (selectedUE === null || (batch.start <= selectedUE && selectedUE < batch.stop)));
+    const label = scopeLabel() + (sector ? ` / ${manifest.sectors.find(item => String(item.sector_index) === sector)?.sector_id ?? sector}` : '');
+    rtExpectedPaths = selectedUE === null && batches.every(batch => Number.isSafeInteger(batch.path_count) && batch.path_count! >= 0)
+      ? batches.reduce((sum, batch) => sum + batch.path_count!, 0) : null;
     rtController = new AbortController();
     const { signal } = rtController;
     const load = rtVersion;
@@ -282,12 +333,22 @@ async function start() {
     rtState = 'loading';
     viewport.setRTBatchTotal(batches.length);
     $('#rt-path-progress').hidden = false;
-    updateRTProgress('开始逐批加载，当前尚未完整');
+    updateRTProgress(`${label}：开始逐批加载，当前尚未完整`);
     try {
+      // Even the minimum two-point line display costs 96 bytes/path. Ask before
+      // fetching any large BS/all scope; no silent Top-K or memory truncation.
+      if (rtExpectedPaths !== null && rtExpectedPaths * 96 > displayBudgetStep) {
+        const message = `${label}包含 ${format(rtExpectedPaths)} 条路径、${format(batches.length)} 批次。仅最小线段显示就可能超过 ${format(rtExpectedPaths * 96 / 1024 / 1024)} MiB，多次交互、GPU副本与JSON临时内存会更大。尚未加载；确定继续加载全部？可关闭路径取消，或改点单个UE。`;
+        if (!await confirmMoreRT(rtExpectedPaths * 96, signal, load, message) || !active()) return;
+        rtState = 'loading';
+      }
       for (const descriptor of batches) {
         if (!active()) return;
         updateRTProgress(`加载 ${descriptor.sector_id} / 批次 ${descriptor.batch_index}，当前仅为部分路径`);
-        const batch = await json<RTBatch>(descriptor.url, signal);
+        const batchURL = new URL(descriptor.url, window.location.href);
+        if (selectedUE !== null) batchURL.searchParams.set('ue_index', String(selectedUE));
+        const batch = await json<RTBatch>(batchURL.href, signal);
+        if (selectedUE !== null && batch.rays.some(ray => ray.ue_index !== selectedUE)) throw new Error('后端返回了未选择UE的路径，已中止而非静默筛选');
         if (!active()) return;
         const measured = measureRTBatch(batch);
         const nextBytes = rtDisplayBytes + measured.displayBytes;
@@ -304,7 +365,8 @@ async function start() {
       }
       if (!active()) return;
       rtState = 'complete';
-      updateRTProgress(sector ? `已完整加载所选扇区 ${sector} 的全部已存路径（非全城）` : '已完整加载本次运行的全部已存路径（非全城）');
+      if (rtExpectedPaths !== null && viewport.rtDiagnostics().rtPathCount !== rtExpectedPaths) throw new Error('加载路径数量与保存索引不一致');
+      updateRTProgress(`${label}：已完整加载全部已存路径${viewport.rtDiagnostics().rtPathCount ? '' : '（该选择没有找到已存路径）'}`);
     } catch (error) {
       if (!active()) return;
       rtState = 'error';
@@ -342,6 +404,32 @@ async function start() {
     $('#rt-focus').toggleAttribute('disabled', counts.rtPathCount === 0 && counts.rtTXCount === 0 && counts.rtCoverageCount === 0);
   }
 
+  viewport.onRTSelect = selection => {
+    stopRTPaths();
+    rtSelection = selection;
+    if (!selection) {
+      rtPaths.checked = false;
+      rtScope.value = 'all';
+      refreshRTScope();
+      return;
+    }
+    if (!rtManifest) {
+      rtPaths.checked = false;
+      $('#rt-selection').textContent = selection.kind === 'bs' ? `所选 BS：${selection.bsId}；此城市尚无可用已存RT结果。` : `所选 UE：#${selection.ueIndex}；尚无可用RT结果。`;
+      return;
+    }
+    rtScope.value = selection.kind;
+    rtSector.value = '';
+    refreshRTScope();
+    if (selection.kind === 'bs' && !scopeSectors().length) {
+      rtPaths.checked = false;
+      $('#rt-selection').textContent = `BS ${selection.bsId} 在本次运行中没有已存扇区；不会按名称前缀推测或显示其他BS。`;
+      return;
+    }
+    rtPaths.checked = true;
+    void loadRTPaths();
+  };
+  rtScope.onchange = () => { refreshRTScope(); if (rtPaths.checked) void loadRTPaths(); };
   rtPaths.onchange = () => void loadRTPaths();
   rtSector.onchange = () => { if (rtPaths.checked) void loadRTPaths(); };
   rtCoverage.onchange = showRTCoverage;
@@ -405,7 +493,8 @@ async function start() {
       sceneId: current?.id, ...viewport.diagnostics(),
       rtAvailable: Boolean(rtManifest), rtRunLabel: rtManifest?.run_label,
       rtScope: rtManifest?.scope, rtLoadState: rtState,
-      rtSelectedSector: rtSector.value || 'all', rtPathsEnabled: rtPaths.checked,
+      rtSelectedSector: rtSector.value || 'all', rtSelection, rtPathScope: rtScope.value,
+      rtExpectedPaths, rtPathsEnabled: rtPaths.checked,
       rtCoverageEnabled: rtCoverage.checked, rtDisplayBytes,
       rtProgress: { loaded: viewport.rtDiagnostics().rtBatchCount, total: viewport.rtDiagnostics().rtBatchTotal },
     }),

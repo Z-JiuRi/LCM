@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import type { Vec3, XY, Footprint, CatalogEntry, CityData, Instance, Environment, VegetationInstance, SourceMaterial, InspectObject, Layer, RTBatch, RTCoverage } from './types';
+import type { Vec3, XY, Footprint, CatalogEntry, CityData, Instance, Environment, VegetationInstance, SourceMaterial, InspectObject, Layer, RTBatch, RTCoverage, RTSelection } from './types';
 
 // Match the reference mechanisms without assigning a mixed path to only one bounce.
 const rtColors: Record<number, number> = { 1: 0xe53935, 2: 0x1976ed, 4: 0x9755ca, 8: 0xf48b16 };
@@ -139,6 +139,10 @@ export class CityViewport {
     private rtTXPositions = new Set<string>();
     private rtRXPositions = new Set<string>();
     private top = false;
+    private rtSelectionPositions: Vec3[] = [];
+    private rtUEGrid = new Map<number, Map<string, number[]>>();
+    private readonly rtUECellSize = 20;
+    onRTSelect: (selection: RTSelection | null) => void = () => {};
     onSelect: (object: InspectObject | null) => void = () => {
     };
     constructor(private host: HTMLElement) {
@@ -152,7 +156,7 @@ export class CityViewport {
         this.renderer.toneMappingExposure = 1.15;
         host.prepend(this.renderer.domElement);
         this.renderer.domElement.tabIndex = 0;
-        this.renderer.domElement.setAttribute('aria-label', '三维场景：左键旋转，滚轮缩放，中键或右键平移，单击选择建筑、植被或BS');
+        this.renderer.domElement.setAttribute('aria-label', '三维场景：左键旋转，滚轮缩放，中键或右键平移，单击选择建筑、植被、BS或已计算UE');
         this.labelHost = document.createElement('div');
         this.labelHost.className = 'city-labels';
         host.append(this.labelHost);
@@ -176,6 +180,24 @@ export class CityViewport {
                         return false;
                 return true;
             });
+            const hitInfo: InspectObject | undefined = hit ? hit.object instanceof THREE.InstancedMesh
+                ? hit.object.userData.items[hit.instanceId!] : hit.object.userData.info : undefined;
+            // A visible BS head wins over a nearby ground UE. Other geometry only
+            // occludes UE markers when they are depth-tested (coverage is an overlay).
+            if (!hitInfo?.radioSiteId) {
+                const picked = this.pickRTUE(e.clientX - r.left, e.clientY - r.top, r.width, r.height,
+                    this.rtCoverageRoot.children.length ? undefined : hit?.distance);
+                if (picked) {
+                    const { ueIndex, position } = picked;
+                    const at = point(position);
+                    this.select(new THREE.Box3().setFromCenterAndSize(at, new THREE.Vector3(3, 3, 3)));
+                    this.onSelect({ title: `RT UE #${ueIndex}`, kind: '已计算UE采样位置', source: '保存的RT运行',
+                        sourceObject: ueIndex, height: position[2], position, rotation: 0, parcel: '见运行关联',
+                        role: '候选采样位置，非实测订户', rtUEIndex: ueIndex });
+                    this.onRTSelect({ kind: 'ue', ueIndex, position });
+                    return;
+                }
+            }
             if (hit) {
                 const mesh = hit.object;
                 const info = mesh instanceof THREE.InstancedMesh ? mesh.userData.items[hit.instanceId!] : mesh.userData.info;
@@ -183,11 +205,13 @@ export class CityViewport {
                     const bb = mesh instanceof THREE.InstancedMesh ? this.instanceBounds(mesh, hit.instanceId!) : new THREE.Box3().setFromObject(mesh);
                     this.select(bb);
                     this.onSelect(info);
+                    this.onRTSelect(info.radioSiteId ? { kind: 'bs', bsId: info.radioSiteId } : null);
                     return;
                 }
             }
             this.select(null);
             this.onSelect(null);
+            this.onRTSelect(null);
         });
         this.observer = new ResizeObserver(() => this.resize());
         this.observer.observe(host);
@@ -252,6 +276,7 @@ export class CityViewport {
         this.rtCoverageRange = null;
         this.rtTXPositions.clear();
         this.rtRXPositions.clear();
+        this.setRTSelectionPositions([]);
         this.root.clear();
         this.rtRoot = new THREE.Group();
         this.rtRoot.name = 'RT paths';
@@ -570,6 +595,69 @@ export class CityViewport {
             rtTXCount: this.rtTXPositions.size, rtRXCount: this.rtRXPositions.size,
         };
     }
+    /** Saved run row indices are authoritative, independent of the city candidate grid. */
+    setRTSelectionPositions(positions: Vec3[]) {
+        this.rtSelectionPositions = positions;
+        this.rtUEGrid.clear();
+        positions.forEach((p, i) => {
+            if (!validRTPoint(p)) throw new Error('RT UE选择坐标无效');
+            let grid = this.rtUEGrid.get(p[2]);
+            if (!grid) { grid = new Map(); this.rtUEGrid.set(p[2], grid); }
+            const key = `${Math.floor(p[0] / this.rtUECellSize)},${Math.floor(p[1] / this.rtUECellSize)}`;
+            const cell = grid.get(key) ?? [];
+            cell.push(i); grid.set(key, cell);
+        });
+    }
+    private pickRTUE(pixelX: number, pixelY: number, width: number, height: number, occlusionDistance?: number): { ueIndex: number; position: Vec3 } | null {
+        if (!this.rtSelectionPositions.length || (!this.layerState.ue && !this.rtCoverageRoot.children.length)) return null;
+        const tolerance = this.rtCoverageRoot.children.length ? 7 : 5;
+        const projected = new THREE.Vector3(), center = new THREE.Vector3();
+        let best: { ueIndex: number; position: Vec3 } | null = null;
+        let bestPixelDistance = tolerance, bestDistance = Infinity;
+        // Intersect the click and an expanded pixel rectangle with each actual UE
+        // elevation plane. Cell lookups avoid a 500k-point Three.Points raycast.
+        for (const [elevation, grid] of this.rtUEGrid) {
+            const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -elevation);
+            if (!this.ray.ray.intersectPlane(plane, center)) continue;
+            const hits = [center.clone()];
+            for (const dx of [-tolerance, tolerance]) for (const dy of [-tolerance, tolerance]) {
+                const corner = new THREE.Raycaster();
+                corner.setFromCamera(new THREE.Vector2((pixelX + dx) / width * 2 - 1, 1 - (pixelY + dy) / height * 2), this.camera);
+                const at = corner.ray.intersectPlane(plane, new THREE.Vector3());
+                if (at) hits.push(at);
+            }
+            const minX = Math.floor(Math.min(...hits.map(p => p.x)) / this.rtUECellSize);
+            const maxX = Math.floor(Math.max(...hits.map(p => p.x)) / this.rtUECellSize);
+            const minY = Math.floor(Math.min(...hits.map(p => -p.z)) / this.rtUECellSize);
+            const maxY = Math.floor(Math.max(...hits.map(p => -p.z)) / this.rtUECellSize);
+            const visit = (indices: number[]) => {
+                for (const ueIndex of indices) {
+                    const position = this.rtSelectionPositions[ueIndex];
+                    const world = point(position), distance = world.distanceTo(this.ray.ray.origin);
+                    if (occlusionDistance !== undefined && distance > occlusionDistance + 1) continue;
+                    projected.copy(world).project(this.camera);
+                    if (projected.z < -1 || projected.z > 1) continue;
+                    const d = Math.hypot((projected.x + 1) * width / 2 - pixelX, (1 - projected.y) * height / 2 - pixelY);
+                    if (d <= tolerance && (d < bestPixelDistance || (Math.abs(d - bestPixelDistance) < 1e-6 && distance < bestDistance))) {
+                        bestPixelDistance = d; bestDistance = distance; best = { ueIndex, position };
+                    }
+                }
+            };
+            // At a grazing camera angle the projected rectangle can span many
+            // empty cells; iterate existing cells rather than unbounded XY loops.
+            if ((maxX - minX + 1) * (maxY - minY + 1) > grid.size) {
+                for (const [key, indices] of grid) {
+                    const [x, y] = key.split(',').map(Number);
+                    if (x >= minX && x <= maxX && y >= minY && y <= maxY) visit(indices);
+                }
+            } else {
+                for (let x = minX; x <= maxX; x++) for (let y = minY; y <= maxY; y++) {
+                    const indices = grid.get(`${x},${y}`); if (indices) visit(indices);
+                }
+            }
+        }
+        return best;
+    }
     private ueSamples(positions: Float32Array) {
         // Render-only overlay: retain every candidate, without creating scene RX/subscribers.
         const coords = new Float32Array(positions.length);
@@ -620,6 +708,7 @@ export class CityViewport {
             heads.setMatrixAt(i, new THREE.Matrix4().makeTranslation(site.position_m[0], site.position_m[2], -site.position_m[1]));
             heads.userData.items.push({
                 title: site.id,
+                radioSiteId: site.id,
                 kind: 'BS站点',
                 source: '合成规划方案',
                 sourceObject: site.id,
@@ -908,6 +997,9 @@ export class CityViewport {
                 ...this.renderer.info.memory
             },
             camera: this.camera.position.toArray(),
+            cameraProjection: this.camera instanceof THREE.OrthographicCamera
+                ? { kind: 'orthographic', left: this.camera.left, right: this.camera.right, top: this.camera.top, bottom: this.camera.bottom, zoom: this.camera.zoom }
+                : { kind: 'perspective', fov: this.camera.fov, aspect: this.camera.aspect },
             target: this.controls.target.toArray()
         };
     }

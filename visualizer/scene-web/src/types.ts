@@ -47,13 +47,34 @@ export interface RTCoverage {
   note: string;
 }
 
+export interface RTSector {
+  sector_index: number;
+  sector_id: string | number;
+  /** Exact radio_deployment.sites[].id / sector.site_id, never inferred from a prefix. */
+  bs_id: string;
+  tx_position: Vec3;
+}
+
+export interface RTBatchDescriptor {
+  sector_index: number;
+  sector_id: string | number;
+  batch_index: number;
+  start: number;
+  stop: number;
+  path_count?: number;
+  url: string;
+}
+
+export type RTSelection = { kind: 'bs'; bsId: string } | { kind: 'ue'; ueIndex: number; position: Vec3 };
+
 export interface AvailableRTManifest {
   available: true;
   run_label: string;
   scope: string;
   ue_count: number;
   sector_count: number;
-  batches: { sector_id: string | number; batch_index: number; url: string }[];
+  sectors: RTSector[];
+  batches: RTBatchDescriptor[];
   coverage: RTCoverage;
   notes: string[];
 }
@@ -179,6 +200,8 @@ export interface InspectObject {
   rtStatus?: string;
   rtEnabled?: false;
   materialRecords?: { key: string; record?: SourceMaterial }[];
+  radioSiteId?: string;
+  rtUEIndex?: number;
   radioPlanning?: {
     reason?: string;
     azimuths: number[];

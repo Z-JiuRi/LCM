@@ -1,0 +1,48 @@
+{
+  "workspace": "../../..",
+  "paths": {
+    "base_exp": "smoke-base"
+  },
+  "run": {
+    "mode": "smoke"
+  },
+  "budget": {
+    "train_users": 8,
+    "audit_users": 8,
+    "validation_users": 2,
+    "post_users": 2,
+    "min_train_users": 2,
+    "candidate_limit": 1,
+    "update_steps": 2,
+    "reference_limit": 32,
+    "probe_limit": 16,
+    "call_limit": 16
+  },
+  "schedule": {
+    "windows": 4,
+    "management_start": 2
+  },
+  "update": {
+    "batch_size": 4
+  },
+  "probe": {
+    "bootstrap_repeats": 100
+  },
+  "prepare": {
+    "train_limit": 16,
+    "val_limit": 8,
+    "test_limit": 8
+  },
+  "model": {
+    "encoder": "transnet",
+    "decoder": "transnet",
+    "channel": 2,
+    "nt": 32,
+    "nc": 64,
+    "cr": 16,
+    "d_model": 64,
+    "dim_feedforward": 128,
+    "hidden": 16,
+    "num_blocks": 2
+  }
+}

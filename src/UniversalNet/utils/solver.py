@@ -13,25 +13,35 @@ from .statics import evaluator, nmse_from_sums
 class FeedbackMetrics:
     def __init__(self):
         self.bit_counts = []
+        self.metadata_counts = []
         self.cluster_counts = Counter()
         self.sample_error_ratios = 0.
         self.endpoint_symbols = self.symbols = 0
+        self.tanh_saturated = 0
         self.discarded_energy = 0.
         self.fallback = self.capped = 0
 
     def update(self, stats, estimate, target):
-        power = target.square().flatten(1).sum(1)
-        error = (estimate - target).square().flatten(1).sum(1)
-        self.sample_error_ratios += float((error / power).sum(dtype=torch.float64))
+        power = target.to(torch.float64).square().flatten(1).sum(1)
+        error = (estimate.to(torch.float64) - target).square().flatten(1).sum(1)
+        self.sample_error_ratios += float((error / power).sum())
+        self.symbols += stats["symbols"]
+        self.tanh_saturated += stats["tanh_saturated"]
         if stats["bits"] is not None:
             self.bit_counts.append(stats["bits"].cpu())
             self.endpoint_symbols += stats["endpoint_symbols"]
-            self.symbols += stats["symbols"]
         if "clusters" in stats:
+            self.metadata_counts.append(stats["metadata_bits"].cpu())
             self.cluster_counts.update(stats["clusters"].tolist())
             self.discarded_energy += float(stats["discarded_energy"])
             self.fallback += stats["fallback"]
             self.capped += stats["capped"]
+        return error.sum(), power.sum()
+
+    @staticmethod
+    def _bit_stats(chunks):
+        bits = torch.cat(chunks).to(torch.float64)
+        return {"mean": float(bits.mean()), "p95": float(torch.quantile(bits, .95)), "max": int(bits.max())}
 
     def finish(self, count, power):
         metrics = {
@@ -40,16 +50,14 @@ class FeedbackMetrics:
                 torch.tensor(count, dtype=torch.float64),
             )),
             "feedback_bits": None,
+            "tanh_saturation_rate": self.tanh_saturated / self.symbols,
         }
         if self.bit_counts:
-            bits = torch.cat(self.bit_counts).to(torch.float64)
-            metrics["feedback_bits"] = {
-                "mean": float(bits.mean()), "p95": float(torch.quantile(bits, .95)),
-                "max": int(bits.max()),
-            }
+            metrics["feedback_bits"] = self._bit_stats(self.bit_counts)
             metrics["quantizer_endpoint_fraction"] = self.endpoint_symbols / self.symbols
         if self.cluster_counts:
             metrics["cluster_histogram"] = dict(sorted(self.cluster_counts.items()))
+            metrics["eg_metadata_bits"] = self._bit_stats(self.metadata_counts)
             metrics["rank_fallback_ues"] = self.fallback
             metrics["rank_capped_ues"] = self.capped
             metrics["svd_truncation_ratio"] = self.discarded_energy / float(power)
@@ -65,21 +73,22 @@ class Tester:
     @torch.no_grad()
     def __call__(self, loader):
         self.model.eval()
-        error = torch.zeros((), device=self.device)
-        power = torch.zeros((), device=self.device)
-        loss_sum, count = 0., 0
         feedback = FeedbackMetrics() if hasattr(self.model, "evaluate_batch") else None
+        dtype = torch.float32 if feedback is None else torch.float64
+        error = torch.zeros((), device=self.device, dtype=dtype)
+        power = torch.zeros_like(error)
+        loss_sum, count = 0., 0
         for batch in loader:
             x = batch[0].to(self.device)
             if feedback is None:
                 y = self.model(x)
+                e, p = evaluator(y, x)
             else:
                 y, stats = self.model.evaluate_batch(x)
-                feedback.update(stats, y, x)
+                e, p = feedback.update(stats, y, x)
             loss = self.criterion(y, x)
             if not torch.isfinite(loss):
                 raise FloatingPointError("Nonfinite evaluation loss")
-            e, p = evaluator(y, x)
             error += e
             power += p
             loss_sum += float(loss) * len(x)

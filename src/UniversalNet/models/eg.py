@@ -78,18 +78,18 @@ class ClusterAlignment:
         if not bool((torch.isfinite(power) & (power > 0)).all()):
             raise ValueError("EG requires finite positive-energy CSI")
         u, singular, vh = torch.linalg.svd(channel, full_matrices=False)
-        eigenvalues = singular.square()
+        eigenvalues = singular.to(torch.float64).square()
         counts, fallback, capped = self._counts(eigenvalues)
         positions = torch.arange(singular.shape[-1], device=channel.device)
         owners, ranks = torch.where(positions < counts[:, None])
-        components = (
-            singular[owners, ranks, None, None]
-            * u.transpose(-2, -1)[owners, ranks, :, None]
-            * vh[owners, ranks, None, :]
-        )
-        angle = torch.fft.fft(components, n=self.angle_bins, dim=-2).abs().square().sum(-1).argmax(-1)
-        # 对中心频率顺序做零填充 IFFT 只改变投影的常数相位，峰值索引相同。
-        delay = torch.fft.ifft(components, n=self.delay_bins, dim=-1).abs().square().sum(-2).argmax(-1)
+        antenna_factor = u.transpose(-2, -1)[owners, ranks]
+        frequency_factor = vh[owners, ranks]
+        # 秩一矩阵的角度和时延投影可分离，分别扫描两个短向量。
+        angle = torch.fft.fft(antenna_factor, n=self.angle_bins).abs().argmax(-1)
+        # 中心频点约定只改变零填充投影的常数相位，峰值索引相同。
+        delay = torch.fft.ifft(frequency_factor, n=self.delay_bins).abs().argmax(-1)
+        components = (singular[owners, ranks, None, None]
+                      * antenna_factor[..., None] * frequency_factor[:, None, :])
         peaks = angle * self.delay_bins + delay
         shifted = components * self._peak_ramp(peaks)
         peak_phase = torch.angle(shifted.sum(dim=(-2, -1)))

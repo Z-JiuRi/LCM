@@ -25,6 +25,20 @@ def _frequency_grid(root, nc):
     return frequencies.tolist()
 
 
+def _open_csi(shard, shape, location):
+    try:
+        csi = np.load(shard, mmap_mode="r", allow_pickle=False)
+    except (OSError, ValueError) as error:
+        raise ValueError(f"{location}: cannot load {shard}: {error}") from error
+    if not isinstance(csi, np.ndarray):
+        csi.close()
+        raise ValueError(f"{location}: expected a NumPy array in {shard}")
+    if csi.shape != shape or csi.dtype != np.float32:
+        raise ValueError(f"{location}: {shard} must be float32 with shape {shape}, "
+                         f"got {csi.dtype} {csi.shape}")
+    return csi
+
+
 def load_manifest(path, splits, nt, nc, batch_size, workers, pin_memory):
     manifest = Path(path).resolve(strict=True)
     content = manifest.read_text(encoding="utf-8-sig")
@@ -81,6 +95,9 @@ def load_manifest(path, splits, nt, nc, batch_size, workers, pin_memory):
             seen_rows[key] = f"{manifest}:{number} ({label})"
         if label in shards:
             shards[label].append((location, shard, valid))
+        else:
+            # 检查未使用 split 的 NPY 文件头，避免提前读取其 CSI 行。
+            _open_csi(shard, (len(valid), 2, nt, nc), location)
 
     loaders, statistics = {}, {}
     for split, entries in shards.items():
@@ -90,18 +107,7 @@ def load_manifest(path, splits, nt, nc, batch_size, workers, pin_memory):
         data = np.empty((count, 2, nt, nc), dtype=np.float32)
         start = 0
         for location, shard, valid in entries:
-            try:
-                csi = np.load(shard, mmap_mode="r", allow_pickle=False)
-            except (OSError, ValueError) as error:
-                raise ValueError(f"{location}: cannot load {shard}: {error}") from error
-            if not isinstance(csi, np.ndarray):
-                csi.close()
-                raise ValueError(f"{location}: expected a NumPy array in {shard}")
-            if csi.shape != (len(valid), 2, nt, nc) or csi.dtype != np.float32:
-                raise ValueError(
-                    f"{location}: {shard} must be float32 with shape {(len(valid), 2, nt, nc)}, "
-                    f"got {csi.dtype} {csi.shape}"
-                )
+            csi = _open_csi(shard, (len(valid), 2, nt, nc), location)
             selected = csi[valid]
             if not np.isfinite(selected).all() or not np.any(selected != 0, axis=(1, 2, 3)).all():
                 raise ValueError(f"{location}: usable rows must be finite and nonzero in {shard}")

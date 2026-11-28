@@ -13,7 +13,7 @@ from models.feedback import FeedbackModel
 from utils import (FakeLR, Tester, Trainer, WarmUpCosineAnnealingLR, init_device,
                    init_model, load_checkpoint, logger, setup_logging)
 from utils.feedback_config import resolve_feedback_config
-from utils.parser import parse_args
+from utils.parser import legacy_args_record, parse_args
 
 
 def main(argv=None):
@@ -52,11 +52,13 @@ def main(argv=None):
     checkpoints = out / "checkpoints"
     checkpoints.mkdir()
     setup_logging(str(out))
-    logged = dict(vars(args))
     if feedback_metadata:
+        logged = dict(vars(args))
         for key in ("encoder", "decoder", "cr"):
             logged.pop(key)
         logged.update(feedback_metadata)
+    else:
+        logged = legacy_args_record(args)
     (out / "args.json").write_text(json.dumps(logged, indent=2), encoding="utf-8")
 
     criterion = nn.MSELoss()

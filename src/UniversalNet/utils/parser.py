@@ -50,6 +50,9 @@ def parse_args(argv=None):
             p.error("--data_manifest uses paired --architecture instead of legacy encoder/decoder options")
         if args.channel not in (None, 2):
             p.error("--data_manifest requires real/imaginary channels")
+        if not args.evaluate and not args.pretrained:
+            if args.architecture is None or (args.code_dim is None and args.cr is None):
+                p.error("training from scratch requires --architecture and --code_dim (or --cr)")
     else:
         if not all(legacy_paths):
             p.error("provide --data_manifest or all three of --train_path/--val_path/--test_path")
@@ -69,3 +72,8 @@ def parse_args(argv=None):
     if args.evaluate and not args.pretrained:
         p.error("--evaluate requires --pretrained")
     return args
+
+
+def legacy_args_record(args):
+    extra = {*_FEEDBACK_ONLY, "data_manifest"}
+    return {name: value for name, value in vars(args).items() if name not in extra}

@@ -1,6 +1,6 @@
 """统一普通与 EG 的训练、整数反馈和接收端重建。"""
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, fields
 
 import torch
 from torch import nn
@@ -14,6 +14,13 @@ from .eg import ClusterAlignment, angle_delay, frequency_response
 from .encoders.crnet import CRNetEncoder
 from .encoders.csinet_plus import CsiNetPlusEncoder
 from .encoders.transnet import TransNetEncoder
+
+
+_BACKBONE_VARIANTS = {
+    "csinet_plus": "csinet_plus_signed_skip_v1",
+    "crnet": "crnet_identity_tail_v1",
+    "transnet": "transnet_original_v1",
+}
 
 
 @dataclass(frozen=True)
@@ -33,7 +40,7 @@ class FeedbackConfig:
     phase_bits: int
 
     def __post_init__(self):
-        if self.architecture not in ("csinet_plus", "crnet", "transnet"):
+        if self.architecture not in tuple(_BACKBONE_VARIANTS):
             raise ValueError(f"unknown architecture {self.architecture!r}")
         if self.mode not in ("plain", "eg"):
             raise ValueError(f"unknown mode {self.mode!r}")
@@ -62,6 +69,7 @@ class FeedbackConfig:
             "schema_version": 1,
             "preprocess_id": "parcel_cfr_aligned_rms_v1",
             "quantizer": "uniform_tanh_v1",
+            "backbone_variant": _BACKBONE_VARIANTS[self.architecture],
             **asdict(self),
         }
 
@@ -69,13 +77,20 @@ class FeedbackConfig:
     def from_spec(cls, spec):
         if not isinstance(spec, dict):
             raise ValueError("checkpoint feedback config must be a dictionary")
+        architecture = spec.get("architecture")
+        if architecture not in tuple(_BACKBONE_VARIANTS):
+            raise ValueError("unknown checkpoint architecture")
         expected = {
             "schema_version": 1,
             "preprocess_id": "parcel_cfr_aligned_rms_v1",
             "quantizer": "uniform_tanh_v1",
+            "backbone_variant": _BACKBONE_VARIANTS[architecture],
         }
         if any(spec.get(key) != value for key, value in expected.items()):
-            raise ValueError("unsupported checkpoint feedback config version or preprocessing")
+            raise ValueError("unsupported checkpoint feedback version, backbone variant, or preprocessing")
+        keys = expected.keys() | {field.name for field in fields(cls)}
+        if spec.keys() != keys:
+            raise ValueError("invalid checkpoint feedback config fields")
         return cls(**{key: value for key, value in spec.items() if key not in expected})
 
 
@@ -132,7 +147,10 @@ class FeedbackModel(nn.Module):
         return symbols.to(torch.float32) * (2 / self.quant_max) - 1
 
     def _encode(self, aligned):
-        return self.codec.encode(_real_imag(aligned)).tanh()
+        latent = self.codec.encode(_real_imag(aligned))
+        if not bool(torch.isfinite(latent).all()):
+            raise FloatingPointError("nonfinite feedback latent before quantization")
+        return latent.tanh()
 
     def _prepare(self, x):
         expected = (2, self.config.nt, self.config.nc)
@@ -202,17 +220,21 @@ class FeedbackModel(nn.Module):
         latent = self._encode(aligned)
         report = self._report(latent, clusters)
         estimate = self.decode_feedback(report)
-        stats = {"bits": None, "endpoint_symbols": 0, "symbols": 0}
+        stats = {
+            "bits": None, "endpoint_symbols": 0, "symbols": latent.numel(),
+            "tanh_saturated": int((latent.abs() >= .999).sum()),
+        }
+        if clusters is not None:
+            peak_bits = (self.eg.angle_bins * self.eg.delay_bins - 1).bit_length()
+            count_bits = (self.eg.max_clusters - 1).bit_length()
+            stats["metadata_bits"] = count_bits + clusters.counts * (peak_bits + self.eg.phase_bits)
         if self.config.quant_bits:
             code_bits = self.config.code_dim * self.config.quant_bits
             stats["endpoint_symbols"] = int(((report.code == 0) | (report.code == self.quant_max)).sum())
-            stats["symbols"] = report.code.numel()
             if clusters is None:
                 stats["bits"] = torch.full((len(x),), code_bits, device=x.device)
             else:
-                peak_bits = (self.eg.angle_bins * self.eg.delay_bins - 1).bit_length()
-                count_bits = (self.eg.max_clusters - 1).bit_length()
-                stats["bits"] = count_bits + clusters.counts * (code_bits + peak_bits + self.eg.phase_bits)
+                stats["bits"] = stats["metadata_bits"] + clusters.counts * code_bits
         if clusters is not None:
             stats.update(
                 clusters=clusters.counts, discarded_energy=clusters.discarded_energy.sum(),

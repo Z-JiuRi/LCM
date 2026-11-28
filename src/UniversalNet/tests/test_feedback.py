@@ -93,6 +93,82 @@ class FeedbackTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "duplicate UE"):
                 load_manifest(manifest, ("train", "val"), 32, 64, 2, 0, False)
 
+    def test_manifest_validates_headers_but_skips_masked_shards(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest, _ = self.make_data(root)
+            masked = root / "parcels/masked"
+            masked.mkdir()
+            np.save(masked / "csi.npy", np.zeros((1, 2, 32, 64), dtype=np.float32))
+            np.savez(masked / "ue.npz", ue_indices=np.array([55]), feedback_usable=np.array([False]))
+            with manifest.open("a", encoding="utf-8") as out:
+                out.write("\ntrain,parcels/masked/csi.npy\n")
+            _, _, counts, _ = load_manifest(manifest, ("train", "val"), 32, 64, 2, 0, False)
+            self.assertEqual(counts["train"], {"shards": 3, "rows": 7, "usable_rows": 4})
+            np.save(root / "parcels/test/csi.npy", np.zeros((3, 2, 32, 32), dtype=np.float32))
+            with self.assertRaisesRegex(ValueError, r"parcels/test/csi\.npy must be float32"):
+                load_manifest(manifest, ("train", "val"), 32, 64, 2, 0, False)
+
+    def test_manifest_rejects_duplicate_from_batch_backup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            original = root / "city"
+            self.make_data(original)
+            (original / "report.json").write_text('{"batch":"synthetic"}')
+            backup = root / "city.bak"
+            shutil.copytree(original, backup)
+            manifest = root / "mix.txt"
+            manifest.write_text("train,city/parcels/train-a/csi.npy\nval,city.bak/parcels/train-a/csi.npy\n")
+            with self.assertRaisesRegex(ValueError, "duplicate UE"):
+                load_manifest(manifest, ("train", "val"), 32, 64, 2, 0, False)
+
+    def test_nonfinite_latents_do_not_become_integer_symbols(self):
+        config = FeedbackConfig("crnet", "plain", 4, 7, 4, 8, 8, 32, 4, .99, 2, 2, 2)
+        model = FeedbackModel(config).eval()
+        with torch.no_grad():
+            model.codec.encoder.fc.weight[0, 0] = float("nan")
+            with self.assertRaisesRegex(FloatingPointError, "before quantization"):
+                model.encode_feedback(torch.rand(2, 2, 4, 8))
+
+    def test_backbone_variant_is_part_of_checkpoint_identity(self):
+        config = FeedbackConfig("csinet_plus", "plain", 4, 7, 4, 8, 8, 32, 4, .99, 2, 2, 2)
+        spec = config.as_spec()
+        self.assertEqual(FeedbackConfig.from_spec(spec), config)
+        spec["backbone_variant"] = "different_output_activation"
+        with self.assertRaisesRegex(ValueError, "backbone variant"):
+            FeedbackConfig.from_spec(spec)
+
+    def test_all_profiles_backpropagate_and_report(self):
+        self.addCleanup(torch.set_num_threads, torch.get_num_threads())
+        torch.set_num_threads(1)
+        generator = torch.Generator().manual_seed(141)
+        inputs = []
+        for rank in (1, 2):
+            spatial = torch.randn(32, rank, dtype=torch.complex64, generator=generator)
+            frequency = torch.randn(rank, 64, dtype=torch.complex64, generator=generator)
+            h = spatial @ frequency
+            h /= h.abs().square().mean().sqrt()
+            inputs.append(torch.stack((h.real, h.imag)))
+        batch = torch.stack(inputs)
+        torch.manual_seed(71)
+        for arch in ("csinet_plus", "crnet", "transnet"):
+            for mode in ("plain", "eg"):
+                for bits in range(9):
+                    with self.subTest(architecture=arch, mode=mode, bits=bits):
+                        cfg = FeedbackConfig(arch, mode, bits, 13, 32, 64, 64, 32, 8, .99, 2, 2, 2)
+                        model = FeedbackModel(cfg)
+                        loss, _ = model.training_loss(batch)
+                        loss.backward()
+                        grad = model.codec.encoder.fc.weight.grad
+                        self.assertTrue(torch.isfinite(grad).all() and torch.count_nonzero(grad))
+                        model.eval()
+                        with torch.no_grad():
+                            reconstructed, stats = model.evaluate_batch(batch)
+                        self.assertTrue(torch.isfinite(reconstructed).all())
+                        self.assertEqual(reconstructed.shape, batch.shape)
+                        if bits and mode == "eg":
+                            self.assertTrue((stats["bits"] == 3 + stats["clusters"] * (13 * bits + 15)).all())
+
     def test_cli_train_and_evaluate(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -141,6 +217,16 @@ class FeedbackTest(unittest.TestCase):
                                 payloads = [3 + int(r) * (28 + 15) for r in hist]
                                 self.assertEqual(metrics["feedback_bits"]["max"], max(payloads))
                                 self.assertEqual(sum(hist.values()), 2)
+                            if mode == "eg":
+                                self.assertGreaterEqual(metrics["eg_metadata_bits"]["mean"], 18)
+                            if (arch, mode, bits) == ("csinet_plus", "eg", 4):
+                                replay = root / "replay.txt"
+                                replay.write_text("test,parcels/val/csi.npy\n")
+                                check = run("replay-val", ["--data_manifest", str(replay), "--evaluate",
+                                                           "--pretrained", str(checkpoint)])
+                                loaded = json.loads((check / "metrics.json").read_text())
+                                validation = json.loads((train / "metrics.json").read_text())
+                                self.assertAlmostEqual(loaded["nmse_db"], validation["nmse_db"], places=7)
 
             bad = subprocess.run(base + ["--exp_name", "bad", *data_args, "--evaluate",
                                          "--pretrained", str(checkpoint), "--quant_bits", "6"],

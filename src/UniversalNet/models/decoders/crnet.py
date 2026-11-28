@@ -7,7 +7,7 @@ from ..encoders.crnet import ConvBN
 
 
 class CRBlock(nn.Module):
-    def __init__(self):
+    def __init__(self, activate_output=True):
         super().__init__()
         self.wide = nn.Sequential(
             ConvBN(2, 7, 3),
@@ -23,10 +23,11 @@ class CRBlock(nn.Module):
         )
         self.fuse = ConvBN(14, 2, 1)
         self.activate = nn.LeakyReLU(0.3)
+        self.output = nn.LeakyReLU(0.3) if activate_output else nn.Identity()
 
     def forward(self, x):
         merged = torch.cat((self.wide(x), self.narrow(x)), dim=1)
-        return self.activate(x + self.fuse(self.activate(merged)))
+        return self.output(x + self.fuse(self.activate(merged)))
 
 
 class CRNetDecoder(nn.Module):
@@ -38,7 +39,7 @@ class CRNetDecoder(nn.Module):
             ConvBN(2, 2, 5),
             nn.LeakyReLU(0.3),
             CRBlock(),
-            CRBlock(),
+            CRBlock(activate_output=False),
         )
 
     def forward(self, code):

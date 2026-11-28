@@ -6,6 +6,15 @@
 
 清单用 UTF-8，每行写 `train,路径`、`val,路径` 或 `test,路径`，同一集合可列多个 CSI 文件。相对路径以清单所在目录为基准。每个 `csi.npy` 用对应 `ue.npz` 中的 `feedback_usable` 过滤占位，使用 `ue_indices` 核对采样行。默认输入是本项目的归一化、参考时延对齐的频域 `[N,2,32,64]` `float32`。数据目录下已有频率网格时，程序检查其中心化顺序和兼容性。
 
+可以从正式地块划分生成 TXT 清单，映射为 `base_train → train`、`base_select → val` 和 `final → test`。
+
+```bash
+python src/UniversalNet/scripts/make_manifest.py \
+  --parcels docs/设计草案/地块实验/地块数据清单.json \
+  --data-root /nfs5/zxd/Huawei/LCM/data/csi/city-1km-batch28-run01 \
+  --output splits.txt
+```
+
 在项目根目录用 Conda `lcm` 执行。以下是一次普通模式的 4 bit CPU 流程示例。
 
 ```bash
@@ -18,9 +27,9 @@ python src/UniversalNet/main.py --data_manifest /path/to/splits.txt \
   --cpu --output_root exps --exp_name crnet-plain-4bit-test
 ```
 
-- `--architecture` 支持 `csinet_plus`、`crnet`、`transnet`。`--mode eg` 对 CSI 分簇后逐簇压缩，`--code_dim` 在这个模式中表示每簇长度。[CsiNet+](https://arxiv.org/abs/1906.06007) · [CRNet](https://arxiv.org/abs/1910.14322) · [TransNet](https://doi.org/10.1109/LWC.2022.3149416) · [EG-CsiNet](https://arxiv.org/abs/2512.22840)
-- `--quant_bits` 支持浮点 `0` 和整数 `1–8`。三套新配置用 `tanh` 约束码字范围，整数档用均匀量化。验证和测试用整数符号反量化。CsiNet+ 和 CRNet 的重建末端适配有符号 CSI。
-- 训练读取 train 和 val 的 CSI 数组，按 val NMSE 保存最佳权重。评估读取 test 的 CSI 数组，模型从 checkpoint 配置构建。产物保存预处理标识、数据清单与有效行数，`metrics.json` 同时记录重建指标和适用的逻辑反馈位数。
+- 从头训练时显式给出 `--architecture` 和 `--code_dim` 或 `--cr`。骨干支持 `csinet_plus`、`crnet`、`transnet`。`--mode eg` 逐簇压缩，`--code_dim` 表示每簇长度，训练损失按有效簇平均，评估按整条 UE 的 CSI 计算。[CsiNet+](https://arxiv.org/abs/1906.06007) · [CRNet](https://arxiv.org/abs/1910.14322) · [TransNet](https://doi.org/10.1109/LWC.2022.3149416) · [EG-CsiNet](https://arxiv.org/abs/2512.22840)
+- `--quant_bits` 支持浮点 `0` 和整数 `1–8`。三套新配置用 `tanh` 约束码字范围，整数档用均匀量化。验证和测试用整数符号反量化。CsiNet+ 在 `7×7` 粗估计保留有符号值，前四个 RefineNet 块的残差相加后用 LeakyReLU。CsiNet+ 和 CRNet 的末块采用线性输出。
+- 训练读取 train 和 val 的 CSI 数组，按 val NMSE 保存最佳权重。评估读取 test 的 CSI 数组，模型从 checkpoint 配置构建。产物保存骨干变体、预处理标识、数据清单与有效行数，`metrics.json` 同时记录重建指标和适用的逻辑反馈位数。
 - 清单产物使用独立的预处理配置，现有 manager 仍使用原先的观测预处理及旧结构配置。CPU 合成数据验证在仓库根运行 `python -m unittest discover -s src/UniversalNet/tests -v`。
 
 ## 既有张量入口

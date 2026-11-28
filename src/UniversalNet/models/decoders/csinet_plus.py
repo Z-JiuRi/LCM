@@ -1,4 +1,4 @@
-"""CsiNet+ 图 2 的五层 RefineNet 重建，最终残差输出保留符号。"""
+"""CsiNet+ 的五个 RefineNet 块，粗估计和各块输出适配有符号 CSI。"""
 
 from torch import nn
 
@@ -16,7 +16,7 @@ class RefineNetBlock(nn.Module):
             ConvBN(16, 2, 3),
             nn.Tanh() if activate_output else nn.Identity(),
         )
-        self.output = nn.ReLU() if activate_output else nn.Identity()
+        self.output = nn.LeakyReLU(0.3) if activate_output else nn.Identity()
 
     def forward(self, x):
         return self.output(x + self.residual(x))
@@ -27,7 +27,7 @@ class CsiNetPlusDecoder(nn.Module):
         super().__init__()
         self.shape = (2, nt, nc)
         self.fc = nn.Linear(code_dim, 2 * nt * nc)
-        self.initial = nn.Sequential(ConvBN(2, 2, 7), nn.Sigmoid())
+        self.initial = ConvBN(2, 2, 7)
         self.refinement = nn.Sequential(
             *(RefineNetBlock(activate_output=True) for _ in range(4)),
             RefineNetBlock(activate_output=False),

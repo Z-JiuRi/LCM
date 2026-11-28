@@ -1,13 +1,83 @@
-"""按地块清单逐分片载入有效 CSI，复用现有 TensorDataset 批接口。"""
+"""读取 split,path 清单，按集合加载地块 CSI 或已预处理的张量。"""
 
+from dataclasses import dataclass
 import hashlib
 from pathlib import Path
 
 import numpy as np
 import torch
-from torch.utils.data import DataLoader, TensorDataset
 
-from .dataloader import PreFetcher
+from .dataloader import make_loader, read_tensor, shape_tensor
+
+
+@dataclass(frozen=True)
+class Manifest:
+    path: Path
+    text: str
+    shards: tuple
+    suffix: str
+
+    def paths(self):
+        result = {}
+        for _, split, shard in self.shards:
+            result.setdefault(split, []).append(str(shard))
+        return result
+
+
+def read_manifest(path):
+    path = Path(path).resolve(strict=True)
+    content = path.read_text(encoding="utf-8-sig")
+    shards, seen = [], set()
+    for number, raw in enumerate(content.splitlines(), 1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        split, sep, filename = line.partition(",")
+        split, filename = split.strip(), filename.strip()
+        location = f"{path}:{number}"
+        if split not in ("train", "val", "test") or not sep or not filename:
+            raise ValueError(f"{location}: expected train,val or test followed by a comma and a path")
+        shard = (path.parent / filename).resolve()
+        if not shard.is_file() or shard.suffix.lower() not in (".npy", ".pt"):
+            raise ValueError(f"{location}: invalid CSI .npy or .pt path {shard}")
+        if shard in seen:
+            raise ValueError(f"{location}: duplicate shard {shard}")
+        seen.add(shard)
+        shards.append((location, split, shard))
+    suffixes = {shard.suffix.lower() for _, _, shard in shards}
+    if len(suffixes) != 1:
+        raise ValueError(f"{path}: list one or more CSI files of a single format (.npy or .pt)")
+    return Manifest(path, content, tuple(shards), suffixes.pop())
+
+
+def read_tensors(manifest, splits):
+    """按集合读取所需 .pt 分片，每个文件只读一次；返回 {split: [(path, tensor), ...]}。"""
+    if manifest.suffix != ".pt":
+        raise ValueError(f"{manifest.path}: expected preprocessed .pt files")
+    paths = manifest.paths()
+    tensors = {}
+    for split in splits:
+        if split not in paths:
+            raise ValueError(f"{manifest.path}: split {split} has no tensor files")
+        tensors[split] = [(Path(path), read_tensor(Path(path))) for path in paths[split]]
+    return tensors
+
+
+def tensor_shape(tensors):
+    """第一个所需分片为四维时返回其 (channel, nt, nc)；展平张量返回 None。"""
+    first = next(iter(tensors.values()))[0][1]
+    return tuple(int(n) for n in first.shape[1:]) if first.ndim == 4 else None
+
+
+def load_tensors(manifest, tensors, shape, batch_size, workers, pin_memory):
+    loaders = {}
+    for split, items in tensors.items():
+        shaped = [shape_tensor(tensor, shape, path) for path, tensor in items]
+        tensor = shaped[0] if len(shaped) == 1 else torch.cat(shaped)
+        if not len(tensor):
+            raise ValueError(f"{manifest.path}: split {split} has no usable data")
+        loaders[split] = make_loader(tensor, split, batch_size, workers, pin_memory)
+    return loaders
 
 
 def _frequency_grid(root, nc):
@@ -40,30 +110,23 @@ def _open_csi(shard, shape, location):
 
 
 def load_manifest(path, splits, nt, nc, batch_size, workers, pin_memory):
-    manifest = Path(path).resolve(strict=True)
-    content = manifest.read_text(encoding="utf-8-sig")
+    manifest = path if isinstance(path, Manifest) else read_manifest(path)
+    if manifest.suffix != ".npy":
+        raise ValueError(f"{manifest.path}: expected parcel .npy files")
     shards = {split: [] for split in splits}
-    seen_paths, seen_rows = set(), {}
+    seen_rows = {}
     batch_ids = {}
     frequency_grid = None
 
-    for number, raw in enumerate(content.splitlines(), 1):
-        line = raw.strip()
-        if not line or line.startswith("#"):
-            continue
-        label, sep, filename = line.partition(",")
-        label, filename = label.strip(), filename.strip()
-        location = f"{manifest}:{number}"
-        if label not in ("train", "val", "test") or not sep or not filename:
-            raise ValueError(f"{location}: expected train,val or test followed by a comma and a path")
-        shard = (manifest.parent / filename).resolve()
-        if not shard.is_file() or shard.suffix.lower() != ".npy":
-            raise ValueError(f"{location}: invalid CSI .npy path {shard}")
-        if shard in seen_paths:
-            raise ValueError(f"{location}: duplicate shard {shard}")
-        seen_paths.add(shard)
+    for location, label, shard in manifest.shards:
+        sidecar_path = shard.with_name("ue.npz")
+        if not sidecar_path.is_file():
+            raise ValueError(
+                f"{location}: {shard.name} is read as parcel CSI, which needs {sidecar_path} "
+                "with feedback_usable and ue_indices; list preprocessed [N,2,nt,nc] tensors "
+                "as .pt files instead")
         try:
-            with np.load(shard.with_name("ue.npz"), allow_pickle=False) as sidecar:
+            with np.load(sidecar_path, allow_pickle=False) as sidecar:
                 valid = sidecar["feedback_usable"]
                 ue_ids = sidecar["ue_indices"]
         except (OSError, ValueError, KeyError) as error:
@@ -92,7 +155,7 @@ def load_manifest(path, splits, nt, nc, batch_size, workers, pin_memory):
             key = (batch_id, int(row))
             if key in seen_rows:
                 raise ValueError(f"{location}: duplicate UE {row} in {shard}, already in {seen_rows[key]}")
-            seen_rows[key] = f"{manifest}:{number} ({label})"
+            seen_rows[key] = f"{location} ({label})"
         if label in shards:
             shards[label].append((location, shard, valid))
         else:
@@ -103,7 +166,7 @@ def load_manifest(path, splits, nt, nc, batch_size, workers, pin_memory):
     for split, entries in shards.items():
         count = sum(int(valid.sum()) for _, _, valid in entries)
         if not count:
-            raise ValueError(f"{manifest}: split {split} has no usable data")
+            raise ValueError(f"{manifest.path}: split {split} has no usable data")
         data = np.empty((count, 2, nt, nc), dtype=np.float32)
         start = 0
         for location, shard, valid in entries:
@@ -114,14 +177,10 @@ def load_manifest(path, splits, nt, nc, batch_size, workers, pin_memory):
             end = start + len(selected)
             data[start:end] = selected
             start = end
-        loader = DataLoader(
-            TensorDataset(torch.from_numpy(data)), batch_size=batch_size,
-            shuffle=split == "train", num_workers=workers, pin_memory=pin_memory,
-        )
-        loaders[split] = PreFetcher(loader) if pin_memory else loader
+        loaders[split] = make_loader(torch.from_numpy(data), split, batch_size, workers, pin_memory)
         statistics[split] = {
             "shards": len(entries),
             "rows": sum(len(valid) for _, _, valid in entries),
             "usable_rows": count,
         }
-    return loaders, content, statistics, frequency_grid
+    return loaders, manifest.text, statistics, frequency_grid

@@ -1,8 +1,23 @@
-"""CsiNet+ 的五个 RefineNet 块，粗估计和各块输出适配有符号 CSI。"""
+"""CsiNet+ 的大卷积核编码和五块 RefineNet 重建，保留有符号 CSI 输出。"""
 
 from torch import nn
 
-from ..encoders.crnet import ConvBN
+from .crnet import ConvBN
+
+
+class CsiNetPlusEncoder(nn.Module):
+    def __init__(self, nt, nc, code_dim):
+        super().__init__()
+        self.features = nn.Sequential(
+            ConvBN(2, 2, 7),
+            nn.LeakyReLU(0.3),
+            ConvBN(2, 2, 7),
+            nn.LeakyReLU(0.3),
+        )
+        self.fc = nn.Linear(2 * nt * nc, code_dim)
+
+    def forward(self, x):
+        return self.fc(self.features(x).flatten(1))
 
 
 class RefineNetBlock(nn.Module):

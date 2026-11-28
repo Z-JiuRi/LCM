@@ -2,6 +2,7 @@
 
 import json
 import math
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -169,6 +170,25 @@ class FeedbackTest(unittest.TestCase):
                         if bits and mode == "eg":
                             self.assertTrue((stats["bits"] == 3 + stats["clusters"] * (13 * bits + 15)).all())
 
+    def test_launchers_accept_a_single_manifest_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest, _ = self.make_data(Path(tmp) / "data")
+            env = {
+                "PATH": os.environ["PATH"], "PYTHON": sys.executable, "output_root": tmp,
+                "exp_name": "fixture",
+                "cpu": "1", "epochs": "1", "batch_size": "2", "scheduler": "const",
+                "code_dim": "64", "dim_feedforward": "64", "torch_num_threads": "1",
+            }
+            for script in ("train.sh", "test.sh"):
+                command = ["bash", str(MAIN.parent / "scripts" / script), str(manifest)]
+                result = subprocess.run(command, cwd=tmp, env=env, capture_output=True, text=True, timeout=60)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            train = json.loads((Path(tmp) / "fixture/args.json").read_text())
+            self.assertEqual([len(train["data_paths"][split]) for split in ("train", "val", "test")],
+                             [2, 1, 1])
+            test = json.loads((Path(tmp) / "fixture-test/metrics.json").read_text())
+            self.assertEqual((test["split"], test["samples"]), ("test", 2))
+
     def test_cli_train_and_evaluate(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -233,14 +253,44 @@ class FeedbackTest(unittest.TestCase):
                                  capture_output=True, text=True, timeout=60)
             self.assertNotEqual(bad.returncode, 0)
             self.assertIn("incompatible checkpoint options: quant_bits", bad.stderr)
-            legacy_args = []
+            tensor_manifest = root / "tensors.txt"
+            tensor_lines = []
             for split, shards in tensors.items():
                 path = root / f"{split}.pt"
                 torch.save(torch.from_numpy(np.concatenate(shards)), path)
-                legacy_args.extend([f"--{split}_path", str(path)])
-            legacy = run("legacy", legacy_args + ["--nc", "64", "--dim_feedforward", "64", "--cr", "32"])
+                tensor_lines.append(f"{split},{path.name}")
+            tensor_manifest.write_text("\n".join(tensor_lines))
+            legacy = run("legacy", [str(tensor_manifest), "--dim_feedforward", "64", "--cr", "32"])
             legacy_metrics = json.loads((legacy / "metrics.json").read_text())
-            self.assertEqual(set(legacy_metrics), {"mse", "nmse_db", "samples"})
+            self.assertEqual(set(legacy_metrics), {"mse", "nmse_db", "samples", "split"})
+            self.assertEqual(legacy_metrics["split"], "test")
+            args_path = legacy / "args.json"
+            legacy_args = json.loads(args_path.read_text())
+            self.assertEqual(legacy_args["nc"], 64)
+            legacy_args.pop("model_config")
+            args_path.write_text(json.dumps(legacy_args))
+            old_weights = legacy / "checkpoints/legacy.pth"
+            old_checkpoint = torch.load(legacy / "checkpoints/best_nmse.pth", weights_only=True)
+            old_checkpoint.pop("model_config")
+            torch.save(old_checkpoint, old_weights)
+            legacy_eval = run("old-tensor-checkpoint", [
+                str(tensor_manifest), "--evaluate", "--pretrained", str(old_weights),
+            ])
+            self.assertEqual(json.loads((legacy_eval / "metrics.json").read_text()), legacy_metrics)
+            for architecture in ("csinet_plus", "crnet"):
+                with self.subTest(legacy_architecture=architecture):
+                    options = [str(tensor_manifest),
+                        "--encoder", architecture, "--decoder", architecture, "--nc", "64", "--cr", "32",
+                    ]
+                    trained = run(f"legacy-{architecture}", options)
+                    checkpoint = trained / "checkpoints/best_nmse.pth"
+                    evaluated = run(f"legacy-{architecture}-eval", [str(tensor_manifest),
+                        "--evaluate", "--pretrained", str(checkpoint),
+                    ])
+                    self.assertEqual(
+                        json.loads((trained / "metrics.json").read_text()),
+                        json.loads((evaluated / "metrics.json").read_text()),
+                    )
 
 
 if __name__ == "__main__":

@@ -6,14 +6,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from .UniversalCSI import UniversalCSIModel
-from .decoders.crnet import CRNetDecoder
-from .decoders.csinet_plus import CsiNetPlusDecoder
-from .decoders.transnet import TransNetDecoder
+from .UniversalCSI import universal_csi
 from .eg import ClusterAlignment, angle_delay, frequency_response
-from .encoders.crnet import CRNetEncoder
-from .encoders.csinet_plus import CsiNetPlusEncoder
-from .encoders.transnet import TransNetEncoder
 
 
 _BACKBONE_VARIANTS = {
@@ -114,20 +108,11 @@ class FeedbackModel(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.config = config
-        nt, nc, length = config.nt, config.nc, config.code_dim
-        if config.architecture == "csinet_plus":
-            encoder = CsiNetPlusEncoder(nt, nc, length)
-            decoder = CsiNetPlusDecoder(nt, nc, length)
-        elif config.architecture == "crnet":
-            encoder = CRNetEncoder(nt=nt, nc=nc, code_dim=length)
-            decoder = CRNetDecoder(nt, nc, length)
-        else:
-            options = dict(nt=nt, nc=nc, code_dim=length, d_model=config.d_model,
-                           dim_feedforward=config.dim_feedforward)
-            encoder = TransNetEncoder(**options)
-            decoder = TransNetDecoder(**options)
-        self.codec = UniversalCSIModel(
-            encoder, decoder, "transnet" if config.architecture == "transnet" else "typed"
+        nt, nc = config.nt, config.nc
+        self.codec = universal_csi(
+            encoder_name=config.architecture, decoder_name=config.architecture,
+            nt=nt, nc=nc, code_dim=config.code_dim, d_model=config.d_model,
+            dim_feedforward=config.dim_feedforward,
         )
         self.eg = None
         if config.mode == "eg":

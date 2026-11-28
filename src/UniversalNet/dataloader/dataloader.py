@@ -1,12 +1,9 @@
-"""读取 PyTorch 保存的 CSI 张量 [N, channel, nt, nc]（或可 reshape 的展平形式）。
+"""张量加载和 CPU/GPU DataLoader 共用组件。"""
 
-不做加噪、归一化、划分或量化；每个 batch 为 (x,)，用于最基础的自重建训练。
-"""
+import math
 
 import torch
 from torch.utils.data import DataLoader, TensorDataset
-
-__all__ = ['MyDataLoader', 'PreFetcher']
 
 
 class PreFetcher:
@@ -50,91 +47,26 @@ class PreFetcher:
         return input
 
 
-class MyDataLoader(object):
-    """构造 train / val / test 三个 DataLoader；调用实例返回三元组。"""
-
-    def __init__(self, train_path, val_path, test_path, batch_size,
-                 num_workers, pin_memory, channel=2, nt=32, nc=32,
-                 return_indices=False,
-                 train_tensor=None, val_tensor=None, test_tensor=None):
-        self.batch_size = batch_size
-        self.num_workers = num_workers
-        self.pin_memory = pin_memory
-        self.channel = channel
-        self.nt = nt
-        self.nc = nc
-        self.return_indices = return_indices
-
-        if train_tensor is not None:
-            train_tensor = self._validate_tensor(train_tensor)
-            self.train_dataset = self._build_dataset(train_tensor)
-        else:
-            train_tensor = self._load_tensor(train_path)
-            self.train_dataset = self._build_dataset(train_tensor)
-        if val_tensor is not None:
-            val_tensor = self._validate_tensor(val_tensor)
-            self.val_dataset = self._build_dataset(val_tensor)
-        else:
-            val_tensor = self._load_tensor(val_path)
-            self.val_dataset = self._build_dataset(val_tensor)
-        if test_tensor is not None:
-            test_tensor = self._validate_tensor(test_tensor)
-            self.test_dataset = self._build_dataset(test_tensor)
-        else:
-            test_tensor = self._load_tensor(test_path)
-            self.test_dataset = self._build_dataset(test_tensor)
-
-    def _validate_tensor(self, data):
-        expected_shape = (self.channel, self.nt, self.nc)
-        if data.ndim == 2:
-            data = data.view(-1, *expected_shape)
-        if data.ndim != 4 or tuple(data.shape[1:]) != expected_shape:
-            raise ValueError(
-                f"tensor should have shape (N, {self.channel}, "
-                f"{self.nt}, {self.nc}), got {tuple(data.shape)}")
-        return data.to(torch.float32)
-
-    def _load_tensor(self, path):
-        data = torch.load(path, weights_only=True,
-                          map_location=torch.device('cpu'))
-        data = data.to(torch.float32)
-        expected_shape = (self.channel, self.nt, self.nc)
-        if data.ndim == 2:
-            data = data.view(-1, *expected_shape)
-        if data.ndim != 4 or tuple(data.shape[1:]) != expected_shape:
-            raise ValueError(
-                f"{path} should have shape (N, {self.channel}, "
-                f"{self.nt}, {self.nc}), got {tuple(data.shape)}")
-        return data
-
-    def _build_dataset(self, data):
-        if not self.return_indices:
-            return TensorDataset(data)
-        indices = torch.arange(data.size(0), dtype=torch.long)
-        return TensorDataset(data, indices)
+def read_tensor(path):
+    """读取一个实值 CSI 张量，尚不检查形状。"""
+    tensor = torch.load(path, weights_only=True, map_location="cpu")
+    if not isinstance(tensor, torch.Tensor) or tensor.is_complex():
+        raise ValueError(f"{path}: expected a real-valued CSI tensor")
+    return tensor
 
 
-    def __call__(self):
-        train_loader = DataLoader(self.train_dataset,
-                                  batch_size=self.batch_size,
-                                  num_workers=self.num_workers,
-                                  pin_memory=self.pin_memory,
-                                  shuffle=True)
-        val_loader = DataLoader(self.val_dataset,
-                                batch_size=self.batch_size,
-                                num_workers=self.num_workers,
-                                pin_memory=self.pin_memory,
-                                shuffle=False)
-        test_loader = DataLoader(self.test_dataset,
-                                 batch_size=self.batch_size,
-                                 num_workers=self.num_workers,
-                                 pin_memory=self.pin_memory,
-                                 shuffle=False)
+def shape_tensor(tensor, shape, path):
+    """把 [N,C,NT,NC] 或展平的 [N,C·NT·NC] 张量核对为指定形状的 float32。"""
+    if tensor.ndim == 2 and tensor.shape[1] == math.prod(shape):
+        tensor = tensor.reshape(len(tensor), *shape)
+    if tensor.ndim != 4 or tuple(tensor.shape[1:]) != shape:
+        raise ValueError(f"{path}: expected shape [N,{shape}], got {tuple(tensor.shape)}")
+    return tensor.to(torch.float32)
 
-        # Accelerate CUDA data loading with pre-fetcher if GPU is used.
-        if self.pin_memory is True:
-            train_loader = PreFetcher(train_loader)
-            val_loader = PreFetcher(val_loader)
-            test_loader = PreFetcher(test_loader)
 
-        return train_loader, val_loader, test_loader
+def make_loader(tensor, split, batch_size, workers, pin_memory):
+    loader = DataLoader(
+        TensorDataset(tensor), batch_size=batch_size, shuffle=split == "train",
+        num_workers=workers, pin_memory=pin_memory,
+    )
+    return PreFetcher(loader) if pin_memory else loader

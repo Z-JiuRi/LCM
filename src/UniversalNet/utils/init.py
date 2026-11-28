@@ -20,23 +20,25 @@ def init_device(args):
     return torch.device('cuda', args.gpu), True
 
 
-def load_checkpoint(model, path):
-    """安全（weights_only）且严格地加载整模型权重。"""
+def read_checkpoint(path):
+    """在 CPU 上读取分离保存的权重和配置。"""
     checkpoint = torch.load(path, weights_only=True, map_location='cpu')
+    if not isinstance(checkpoint, dict) or not isinstance(checkpoint.get('state_dict'), dict):
+        raise ValueError('invalid pretrained checkpoint')
+    return checkpoint
+
+
+def load_weights(model, checkpoint):
+    """严格加载整模型权重，兼容旧权重里的 THOP 统计键。"""
     state = checkpoint['state_dict']
     state = {k: v for k, v in state.items()
              if not k.endswith(('total_ops', 'total_params'))}
     model.load_state_dict(state, strict=True)
-    return checkpoint
 
 
-def init_model(args):
-    """按命令行参数用工厂构建 encoder/decoder 组合模型。"""
-    model = universal_csi(encoder_name=args.encoder, decoder_name=args.decoder,
-                          reduction=args.cr, d_model=args.d_model,
-                          channel=args.channel, nt=args.nt, nc=args.nc,
-                          dim_feedforward=args.dim_feedforward,
-                          hidden=args.hidden, num_blocks=args.num_blocks)
-    if args.pretrained:
-        load_checkpoint(model, args.pretrained)
-    return model
+def init_model(config):
+    """构建已预处理张量使用的连续反馈模型。"""
+    args = dict(config)
+    for old, new in (('encoder', 'encoder_name'), ('decoder', 'decoder_name'), ('cr', 'reduction')):
+        args[new] = args.pop(old)
+    return universal_csi(**args)

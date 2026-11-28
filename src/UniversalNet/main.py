@@ -1,4 +1,4 @@
-"""使用原有单张量输入或地块清单运行 CSI 基础训练与评估。"""
+"""按 TXT 清单运行 CSI 训练与评估。"""
 
 import json
 from pathlib import Path
@@ -7,24 +7,29 @@ import numpy as np
 import torch
 from torch import nn
 
-from dataloader import MyDataLoader
-from dataloader.manifest import load_manifest
+from dataloader.manifest import (load_manifest, load_tensors, read_manifest, read_tensors,
+                                 tensor_shape)
 from models.feedback import FeedbackModel
 from utils import (FakeLR, Tester, Trainer, WarmUpCosineAnnealingLR, init_device,
-                   init_model, load_checkpoint, logger, setup_logging)
+                   init_model, load_weights, logger, read_checkpoint, setup_logging)
 from utils.feedback_config import resolve_feedback_config
-from utils.parser import legacy_args_record, parse_args
+from utils.parser import parse_args, tensor_model_config
 
 
 def main(argv=None):
     args = parse_args(argv)
+    manifest = read_manifest(args.data_manifest)
+    data_paths = manifest.paths()
     device, pin = init_device(args)
-    feedback_metadata = None
-    if args.data_manifest:
-        config, checkpoint = resolve_feedback_config(args)
-        splits = ("test",) if args.evaluate else ("train", "val")
-        loaders, manifest, data_counts, frequency_grid = load_manifest(
-            args.data_manifest, splits, config.nt, config.nc, args.batch_size, args.workers, pin,
+    checkpoint = read_checkpoint(args.pretrained) if args.pretrained else None
+    splits = ("test",) if args.evaluate else ("train", "val")
+    parcel_feedback = manifest.suffix == ".npy"
+    metadata = {"data_manifest": str(manifest.path), "data_paths": data_paths}
+    logged = dict(vars(args))
+    if parcel_feedback:
+        config = resolve_feedback_config(args, checkpoint)
+        loaders, content, data_counts, frequency_grid = load_manifest(
+            manifest, splits, config.nt, config.nc, args.batch_size, args.workers, pin,
         )
         if checkpoint is not None and checkpoint.get("frequency_grid_hz") is not None:
             if frequency_grid is None or not np.allclose(
@@ -34,31 +39,37 @@ def main(argv=None):
         model = FeedbackModel(config).to(device)
         if checkpoint is not None:
             model.load_state_dict(checkpoint["state_dict"], strict=True)
-        feedback_metadata = {
+        metadata.update({
             "feedback_config": config.as_spec(),
-            "manifest_text": manifest,
+            "manifest_text": content,
             "data_counts": data_counts,
             "frequency_grid_hz": frequency_grid,
-        }
+        })
+        for key in ("encoder", "decoder", "cr"):
+            logged.pop(key)
     else:
-        model = init_model(args).to(device)
-        train, val, test = MyDataLoader(args.train_path, args.val_path, args.test_path,
-                                        args.batch_size, args.workers, pin,
-                                        channel=args.channel, nt=args.nt, nc=args.nc)()
-        loaders = {"train": train, "val": val, "test": test}
+        if not args.evaluate and "test" in data_paths:
+            # 兼容既有 .pt 流程：训练结束后在 test 上评分（manager 的基础模型验收沿用）。
+            splits += ("test",)
+        tensors = read_tensors(manifest, splits)
+        config, source = tensor_model_config(args, checkpoint, tensor_shape(tensors), args.pretrained)
+        model = init_model(config).to(device)
+        if checkpoint is not None:
+            load_weights(model, checkpoint)
+        shape = (config["channel"], config["nt"], config["nc"])
+        loaders = load_tensors(manifest, tensors, shape, args.batch_size, args.workers, pin)
+        del tensors
+        metadata["model_config"] = config
+        logged.update(config)
+    logged.update(metadata)
 
     out = Path(args.output_root) / args.exp_name
     out.mkdir(parents=True, exist_ok=False)
     checkpoints = out / "checkpoints"
     checkpoints.mkdir()
     setup_logging(str(out))
-    if feedback_metadata:
-        logged = dict(vars(args))
-        for key in ("encoder", "decoder", "cr"):
-            logged.pop(key)
-        logged.update(feedback_metadata)
-    else:
-        logged = legacy_args_record(args)
+    if not parcel_feedback:
+        logger.info("Tensor model configuration from %s: %s", source, config)
     (out / "args.json").write_text(json.dumps(logged, indent=2), encoding="utf-8")
 
     criterion = nn.MSELoss()
@@ -74,14 +85,13 @@ def main(argv=None):
         scheduler = (FakeLR(optimizer) if args.scheduler == "const" else
                      WarmUpCosineAnnealingLR(optimizer, steps, .1 * steps, eta_min=5e-5))
         trainer = Trainer(model, device, optimizer, criterion, scheduler, checkpoints,
-                          checkpoint_metadata=feedback_metadata)
+                          checkpoint_metadata=metadata)
         history = trainer.loop(args.epochs, loaders["train"], loaders["val"])
-        load_checkpoint(model, checkpoints / "best_nmse.pth")
+        load_weights(model, read_checkpoint(checkpoints / "best_nmse.pth"))
 
-    split = "val" if args.data_manifest and not args.evaluate else "test"
+    split = "test" if "test" in loaders else "val"
     result = Tester(model, device, criterion)(loaders[split])
-    if feedback_metadata:
-        result["split"] = split
+    result["split"] = split
     logger.info("Final %s: %s", split, result)
     (out / "history.json").write_text(json.dumps(history, indent=2), encoding="utf-8")
     (out / "metrics.json").write_text(json.dumps(result, indent=2), encoding="utf-8")

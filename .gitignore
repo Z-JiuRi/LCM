@@ -14,4 +14,27 @@ __pycache__/
 
 # 本地数据与实验输出
 /exps/
+/src/UniversalNet/exps/
 /data/
+src/data/csi_smoke/association.npz
+src/data/csi_smoke/splits.txt
+src/data/csi_smoke/parcels/parcel-0000/csi.npy
+src/data/csi_smoke/parcels/parcel-0000/ue.npz
+src/data/csi_smoke/parcels/parcel-0001/csi.npy
+src/data/csi_smoke/parcels/parcel-0001/ue.npz
+src/data/csi_smoke/parcels/parcel-0002/csi.npy
+src/data/csi_smoke/parcels/parcel-0002/ue.npz
+src/data/csi_smoke/parcels/parcel-0003/csi.npy
+src/data/csi_smoke/parcels/parcel-0003/ue.npz
+src/data/csi_smoke/parcels/parcel-0004/csi.npy
+src/data/csi_smoke/parcels/parcel-0004/ue.npz
+src/data/csi_smoke/parcels/parcel-0005/csi.npy
+src/data/csi_smoke/parcels/parcel-0005/ue.npz
+src/data/csi_smoke/parcels/parcel-0006/csi.npy
+src/data/csi_smoke/parcels/parcel-0006/ue.npz
+src/data/csi_smoke/parcels/parcel-0007/csi.npy
+src/data/csi_smoke/parcels/parcel-0007/ue.npz
+src/data/csi_smoke/parcels/parcel-0008/csi.npy
+src/data/csi_smoke/parcels/parcel-0008/ue.npz
+src/data/csi_smoke/parcels/parcel-0009/csi.npy
+src/data/csi_smoke/parcels/parcel-0009/ue.npz

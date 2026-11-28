@@ -11,8 +11,8 @@ from src.manager.core.types import EpisodePlan, RowSet
 from src.manager.env.measurement import sample_noise
 
 CONFIG = dict(
-    encoder='cnn',
-    decoder='cnn_residual',
+    encoder='transnet',
+    decoder='transnet',
     channel=2,
     nt=32,
     nc=64,

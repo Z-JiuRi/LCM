@@ -19,16 +19,14 @@ class BaseExperimentTests(unittest.TestCase):
         self.files = base_files(self.exp)
 
     def test_launch_script_writes_into_experiment_and_allows_gpu_override(self):
-        prepared = {
-            'mode': 'development',
-            'paths': {'train': 't.pt', 'val': 'v.pt', 'test': 's.pt'},
-        }
+        prepared = {'mode': 'development'}
         script = write_base_launch(prepared, {'nt': 32}, self.exp, seed=29).read_text()
         self.assertIn(f"output_root={self.exp.resolve()}", script)
         self.assertIn('exp_name=base', script)
         self.assertIn('cpu="${cpu:-1}"', script)
         self.assertIn('epochs="${epochs:-200}"', script)
         self.assertIn('seed="${seed:-29}"', script)
+        self.assertIn(f'UniversalNet/scripts/train.sh {self.exp.resolve()}/splits.txt', script)
 
     def write_manifest(self, acceptance):
         self.files['checkpoint'].parent.mkdir(parents=True)

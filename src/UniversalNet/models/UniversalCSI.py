@@ -1,66 +1,26 @@
-'''
-UniversalCSI 总模型工厂：组合任意编码器和解码器完成 CSI 压缩反馈自编码。
+"""CSI 编解码器的构建、组合与参数初始化。"""
 
-记号：
-input_dim = channel * nt * nc
-code_dim = input_dim // reduction
-
-模型架构：
-.
-├── Encoder
-│   ├── Input: (N, channel, nt, nc)
-│   └── Output: (N, code_dim)
-└── Decoder
-    ├── Input: (N, code_dim)
-    └── Output: (N, channel, nt, nc)
-
-使用技术：
-编码器和解码器按架构分文件实现；encode(x) 固定返回完整压缩码字；
-forward(x) 固定返回重建 CSI，用 MSE/NMSE 与原始 CSI 对齐评估。
-
-保存模型权重时的参数维度：
-encoder.*: 具体维度见 models/encoders/ 下对应架构文件顶部说明
-decoder.*: 具体维度见 models/decoders/ 下对应架构文件顶部说明
-'''
-
-
-import torch
 import torch.nn as nn
 
-from .decoders import CNNResidualDecoder, CNNRefinementHead, HybridDecoder
-from .decoders import TransNetDecoder
-from .encoders import AttentionCNNEncoder, CBAMCNNEncoder, CLNetEncoder
-from .encoders import CNNEncoder
-from .encoders import ConvNeXtCsiEncoder, CRNetEncoder, CsiNetEncoder
-from .encoders import DepthwiseSeparableCsiEncoder, MLPAEEncoder
-from .encoders import MLPMixerCsiEncoder, ResNetCsiEncoder
-from .encoders import SparseTransformCsiEncoder, SwinCsiEncoder
-from .encoders import TransNetEncoder
+from .crnet import CRNetDecoder, CRNetEncoder
+from .csinet_plus import CsiNetPlusDecoder, CsiNetPlusEncoder
+from .transnet import TransNetDecoder, TransNetEncoder
+
+ARCHITECTURES = ("csinet_plus", "crnet", "transnet")
 
 __all__ = [
+    "ARCHITECTURES",
     "universal_csi",
     "UniversalCSIModel",
     "build_encoder",
     "build_decoder",
     "select_init_strategy",
-    "CsiNetEncoder",
-    "CNNEncoder",
-    "CBAMCNNEncoder",
+    "CsiNetPlusEncoder",
+    "CsiNetPlusDecoder",
     "CRNetEncoder",
-    "CLNetEncoder",
+    "CRNetDecoder",
     "TransNetEncoder",
-    "ResNetCsiEncoder",
-    "DepthwiseSeparableCsiEncoder",
-    "ConvNeXtCsiEncoder",
-    "MLPMixerCsiEncoder",
-    "AttentionCNNEncoder",
-    "SwinCsiEncoder",
-    "MLPAEEncoder",
-    "SparseTransformCsiEncoder",
     "TransNetDecoder",
-    "CNNResidualDecoder",
-    "CNNRefinementHead",
-    "HybridDecoder",
 ]
 
 
@@ -79,8 +39,6 @@ class UniversalCSIModel(nn.Module):
         self.decoder = decoder
         self.init_strategy = init_strategy
         self._reset_parameters(init_strategy)
-        if hasattr(self.decoder, "reset_refinement_output"):
-            self.decoder.reset_refinement_output()
 
     def _reset_parameters(self, strategy):
         if strategy == "transnet":
@@ -129,63 +87,45 @@ class UniversalCSIModel(nn.Module):
         return self.encoder(x)
 
 
-def build_encoder(name, reduction, d_model=64, channel=2, nt=32, nc=32,
-                  dim_feedforward=None):
+def build_encoder(name, reduction=4, d_model=64, channel=2, nt=32, nc=32,
+                  dim_feedforward=None, *, code_dim=None):
     name = name.lower()
-    if name == "csinet":
-        return CsiNetEncoder(reduction, channel, nt, nc)
-    if name == "cnn":
-        return CNNEncoder(reduction, channel, nt, nc)
-    if name == "cbam_cnn":
-        return CBAMCNNEncoder(reduction, channel, nt, nc)
+    if name == "csinet_plus":
+        if channel != 2:
+            raise ValueError("CsiNet+ requires two real/imaginary channels")
+        length = 2 * nt * nc // reduction if code_dim is None else code_dim
+        return CsiNetPlusEncoder(nt, nc, length)
     if name == "crnet":
-        return CRNetEncoder(reduction, channel, nt, nc)
-    if name == "clnet":
-        return CLNetEncoder(reduction, channel, nt, nc)
+        return CRNetEncoder(reduction, channel, nt, nc, code_dim=code_dim)
     if name == "transnet":
         return TransNetEncoder(reduction, d_model, channel, nt, nc,
-                               dim_feedforward)
-    if name == "resnet":
-        return ResNetCsiEncoder(reduction, channel, nt, nc)
-    if name == "dscnn":
-        return DepthwiseSeparableCsiEncoder(reduction, channel, nt, nc)
-    if name == "convnext":
-        return ConvNeXtCsiEncoder(reduction, channel, nt, nc)
-    if name == "mlp_mixer":
-        return MLPMixerCsiEncoder(reduction, d_model, channel, nt, nc)
-    if name == "attention_cnn":
-        return AttentionCNNEncoder(reduction, channel, nt, nc)
-    if name == "swin":
-        return SwinCsiEncoder(reduction, channel, nt, nc)
-    if name == "mlp_ae":
-        return MLPAEEncoder(reduction, channel, nt, nc)
-    if name == "sparse_resnet":
-        return SparseTransformCsiEncoder(reduction, channel, nt, nc)
+                               dim_feedforward, code_dim=code_dim)
     raise ValueError(f"Unknown encoder: {name}")
 
 
-def build_decoder(name, reduction, d_model=64, channel=2, nt=32, nc=32,
-                  dim_feedforward=None, hidden=16, num_blocks=2):
+def build_decoder(name, reduction=4, d_model=64, channel=2, nt=32, nc=32,
+                  dim_feedforward=None, hidden=16, num_blocks=2, *, code_dim=None):
+    """构建解码器。hidden 和 num_blocks 用于兼容既有调用。"""
     name = name.lower()
     if name == "transnet":
         return TransNetDecoder(reduction, d_model, channel, nt, nc,
-                               dim_feedforward)
-    if name == "cnn_residual":
-        return CNNResidualDecoder(reduction, d_model, channel, nt, nc,
-                                  dim_feedforward, hidden=hidden, num_blocks=num_blocks)
-    if name == "hybrid":
-        return HybridDecoder(reduction, d_model, channel, nt, nc,
-                             dim_feedforward, hidden=hidden,
-                             num_blocks=num_blocks)
+                               dim_feedforward, code_dim=code_dim)
+    if name in ("csinet_plus", "crnet"):
+        if channel != 2:
+            raise ValueError(f"{name} decoder requires two real/imaginary channels")
+        length = 2 * nt * nc // reduction if code_dim is None else code_dim
+        decoder = CsiNetPlusDecoder if name == "csinet_plus" else CRNetDecoder
+        return decoder(nt, nc, length)
     raise ValueError(f"Unknown decoder: {name}")
 
 
 def universal_csi(encoder_name="transnet", reduction=4, d_model=64,
                   channel=2, nt=32, nc=32, dim_feedforward=2048,
-                  decoder_name="transnet", hidden=16, num_blocks=2):
+                  decoder_name="transnet", hidden=16, num_blocks=2, *, code_dim=None):
+    """组合指定的编解码器。显式 code_dim 优先于由 reduction 推导的长度。"""
     encoder = build_encoder(encoder_name, reduction, d_model, channel, nt, nc,
-                            dim_feedforward)
+                            dim_feedforward, code_dim=code_dim)
     decoder = build_decoder(decoder_name, reduction, d_model, channel, nt, nc,
-                            dim_feedforward, hidden=hidden, num_blocks=num_blocks)
+                            dim_feedforward, hidden, num_blocks, code_dim=code_dim)
     return UniversalCSIModel(encoder, decoder,
                              select_init_strategy(encoder_name, decoder_name))

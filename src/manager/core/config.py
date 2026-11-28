@@ -467,24 +467,8 @@ def validate_config(cfg, manifest=None):
     return None
 
 
-# UniversalNet 工厂支持的结构名
-ENCODERS = {
-    'csinet',
-    'cnn',
-    'cbam_cnn',
-    'crnet',
-    'clnet',
-    'transnet',
-    'resnet',
-    'dscnn',
-    'convnext',
-    'mlp_mixer',
-    'attention_cnn',
-    'swin',
-    'mlp_ae',
-    'sparse_resnet',
-}
-DECODERS = {'transnet', 'cnn_residual', 'hybrid'}
+# UniversalNet 工厂的结构名（配置校验阶段不导入 PyTorch）。
+ARCHITECTURES = {'csinet_plus', 'crnet', 'transnet'}
 MODEL_FIELDS = {
     'encoder',
     'decoder',
@@ -504,9 +488,9 @@ def _validate_model(model):
     required = MODEL_FIELDS - {'hidden', 'num_blocks'}
     if not isinstance(model, dict) or set(model) - MODEL_FIELDS or required - set(model):
         raise ManagerError('invalid_input', 'Missing or unknown model fields')
-    for name, supported in (('encoder', ENCODERS), ('decoder', DECODERS)):
+    for name in ('encoder', 'decoder'):
         value = model[name]
-        if not isinstance(value, str) or value.lower() not in supported:
+        if not isinstance(value, str) or value.lower() not in ARCHITECTURES:
             raise ManagerError('invalid_input', 'Unknown model architecture: ' + name)
     for name in MODEL_FIELDS - {'encoder', 'decoder'}:
         value = model.get(name, 16 if name == 'hidden' else 2)

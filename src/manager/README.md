@@ -79,11 +79,11 @@ CUDA_VISIBLE_DEVICES='' OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 \
 
 ## 结果放在哪里
 
-**每条命令的全部结果只写到 `<仓库根>/exps/<实验名>/`**。在服务器上就是 `/home/zxd/zxd/Huawei/WirelessTrust/exps/<实验名>/`。实验名用 `--exp-name` 指定，目录已存在时会拒绝，不会覆盖旧结果。`exps/` 已加入 `.gitignore`。UniversalNet 的 `train.sh`/`test.sh` 单独使用时，默认也输出到仓库根的 `exps/`。
+manager 的结果写到 `<仓库根>/exps/<实验名>/`。实验名用 `--exp-name` 指定，已有实验目录会拒绝覆盖。单独调用 UniversalNet 的 `train.sh` 或 `test.sh` 时，默认输出到 `src/UniversalNet/exps/`。
 
 | 命令 | 实验目录里有什么 |
 |---|---|
-| `prepare` | `train.pt`、`val.pt`、`test.pt`、`prepared.json`、`train_base.sh`；运行 `train_base.sh` 后多出 `base/`（`args.json`、`checkpoints/best_nmse.pth`、`history.json`、`metrics.json`、`run.log`） |
+| `prepare` | `train.pt`、`val.pt`、`test.pt`、`splits.txt`、`prepared.json`、`train_base.sh`；运行 `train_base.sh` 后多出 `base/`（`args.json`、`checkpoints/best_nmse.pth`、`history.json`、`metrics.json`、`run.log`） |
 | `register-base` / `accept-base` | 在同一个基础模型实验里写/更新 `model-manifest.json`，不新建目录 |
 | `calibrate` | `thresholds.json`、`config.json`、`rows.json`、`private/calibration_samples.json` |
 | `run` | `config.json`、`rows.json`、`public/`（events、receipts、monitor）、`private/scores.jsonl`、`candidates/`、`summary.json` |

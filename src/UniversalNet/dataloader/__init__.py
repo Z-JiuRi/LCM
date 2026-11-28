@@ -1,3 +1,1 @@
-"""原 UniversalCSI 的 .pt 张量加载器。"""
-
-from .dataloader import MyDataLoader
+"""UniversalNet 的 TXT 清单和批加载。"""

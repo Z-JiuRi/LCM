@@ -2,21 +2,17 @@
 
 from dataclasses import asdict, fields
 
-import torch
-
 from models.feedback import FeedbackConfig
 
 
-def resolve_feedback_config(args):
-    checkpoint = None
-    restored = None
-    if args.pretrained:
-        checkpoint = torch.load(args.pretrained, weights_only=True, map_location="cpu")
-        if not isinstance(checkpoint, dict) or "state_dict" not in checkpoint:
-            raise ValueError("invalid pretrained checkpoint")
-        restored = FeedbackConfig.from_spec(checkpoint.get("feedback_config"))
+def resolve_feedback_config(args, checkpoint):
+    if any(value is not None for value in (args.encoder, args.decoder, args.hidden, args.num_blocks)):
+        raise ValueError("parcel .npy data uses --architecture to select a paired model")
+    if args.channel not in (None, 2):
+        raise ValueError("parcel .npy data requires real/imaginary channels")
+    restored = None if checkpoint is None else FeedbackConfig.from_spec(checkpoint.get("feedback_config"))
     values = asdict(restored) if restored is not None else {
-        "mode": "plain", "quant_bits": 0,
+        "architecture": "transnet", "mode": "plain", "quant_bits": 0,
         "nt": 32, "nc": 64, "d_model": 64, "dim_feedforward": 2048,
         "cluster_energy": 0.99, "angle_oversample": 2, "delay_oversample": 2, "phase_bits": 2,
     }
@@ -33,6 +29,7 @@ def resolve_feedback_config(args):
         if args.code_dim is not None and args.code_dim != implied:
             raise ValueError("code_dim and cr disagree")
         values["code_dim"] = implied
+    values.setdefault("code_dim", max(1, size // 4))
     values.setdefault("max_clusters", min(8, values["nt"], values["nc"]))
     config = FeedbackConfig(**values)
     if restored is not None:
@@ -44,4 +41,4 @@ def resolve_feedback_config(args):
         differences = [name for name in saved if saved[name] != chosen[name]]
         if differences:
             raise ValueError("incompatible checkpoint options: " + ", ".join(differences))
-    return config, checkpoint
+    return config

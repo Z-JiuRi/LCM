@@ -21,7 +21,7 @@ from ..env.transforms import observed_scale, to_network
 def prepare_base_tensors(store, cfg, out_dir):
     """从基础训练组、模型选择组和开发地块服务片抽取信道，变换成原加载器可读的 .pt。
 
-    使用准确 H 自身的 RMS 做尺度（离线允许）；同时计算噪声参考功率并保存 prepared.json。
+    使用准确 H 自身的 RMS 做尺度（离线允许），保存 splits.txt 与 prepared.json。
     """
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=False)
@@ -60,6 +60,10 @@ def prepare_base_tensors(store, cfg, out_dir):
         result['paths'][role] = str(path.resolve())
     result['noise_reference_power'] = fit_noise_reference(reference_h)
     result['tensor_hashes'] = {role: file_hash(path) for role, path in result['paths'].items()}
+    (out / 'splits.txt').write_text(
+        ''.join(f'{role},{Path(path).name}\n' for role, path in result['paths'].items()),
+        encoding='utf-8',
+    )
     save_summary(out / 'prepared.json', result)
     return result
 
@@ -80,16 +84,14 @@ def write_base_launch(prepared, model_cfg, out_dir, seed):
     """生成调用原 scripts/train.sh 的启动脚本 train_base.sh（不自动执行）。
 
     训练结果固定写到 <实验目录>/base/（原 UniversalNet 的 output_root=<实验目录>、exp_name=base）。
-    数据路径和模型结构写死；cpu、gpu、epochs、batch_size、lr_init、scheduler、
+    清单路径和模型结构写死；cpu、gpu、epochs、batch_size、lr_init、scheduler、
     torch_num_threads、seed 可在运行时用环境变量覆盖，例如：
         cpu=0 gpu=0 seed=29 bash train_base.sh
     """
     out = Path(out_dir)
     script = out / 'train_base.sh'
     smoke = prepared['mode'] == 'smoke'
-    # 通过环境变量启动原脚本，不改动 UniversalNet 的原接口
-    fixed = {f'{k}_path': v for k, v in prepared['paths'].items()}
-    fixed.update({k: str(v) for k, v in model_cfg.items()})
+    fixed = {k: str(v) for k, v in model_cfg.items()}
     fixed.update(output_root=str(out.resolve()), exp_name='base', workers='0')
     overridable = {k: v[0] if smoke else v[1] for k, v in LAUNCH_DEFAULTS.items()}
     overridable['seed'] = str(seed)
@@ -104,7 +106,9 @@ def write_base_launch(prepared, model_cfg, out_dir, seed):
             + [f'{k}="${{{k}:-{v}}}"' for k, v in overridable.items()]
         ),
     ]
-    lines.append('exec bash ' + shlex.quote(str(root / 'UniversalNet/scripts/train.sh')))
+    launcher = shlex.quote(str(root / 'UniversalNet/scripts/train.sh'))
+    manifest = shlex.quote(str((out / 'splits.txt').resolve()))
+    lines.append(f'exec bash {launcher} {manifest}')
     with script.open('x', encoding='utf-8') as f:
         f.write('\n'.join(lines) + '\n')
     return script
@@ -122,16 +126,30 @@ def register_base(args_path, checkpoint, prepared_manifest, out_path):
     prepared = json.loads(Path(prepared_manifest).read_text(encoding='utf-8'))
     if prepared.get('transform_id') != TRANSFORM_ID:
         raise ManagerError('incompatible_model', 'Unknown prepared transform')
+    data_paths = args.get('data_paths')
+    if data_paths is None:
+        # 已有实验的 args.json 仍可用于登记。
+        data_paths = {role: [args.get(f'{role}_path')] for role in ('train', 'val', 'test')}
+    if not isinstance(data_paths, dict):
+        raise ManagerError('split_mismatch', 'Invalid training data paths')
     for role in ('train', 'val', 'test'):
-        if Path(args[role + '_path']).resolve() != Path(prepared['paths'][role]).resolve():
+        expected = Path(prepared['paths'][role]).resolve()
+        supplied = data_paths.get(role, [])
+        if (not isinstance(supplied, list) or len(supplied) != 1
+                or not isinstance(supplied[0], str) or Path(supplied[0]).resolve() != expected):
             raise ManagerError('split_mismatch', 'Training args differ from prepared dataset')
-        if file_hash(args[role + '_path']) != prepared['tensor_hashes'][role]:
+        if file_hash(expected) != prepared['tensor_hashes'][role]:
             raise ManagerError('split_mismatch', 'Prepared tensor changed')
+    configured_model = args.get('model_config', args)
     for k, v in prepared['model'].items():
-        if args.get(k) != v:
+        if configured_model.get(k) != v:
             raise ManagerError('incompatible_model', 'Model argument mismatch: ' + k)
     model = build_model({**prepared['model'], 'transform_id': TRANSFORM_ID}, 'cpu')
     info = load_weights(model, checkpoint)
+    if 'data_paths' in info and info['data_paths'] != data_paths:
+        raise ManagerError('split_mismatch', 'Checkpoint uses a different training manifest')
+    if 'model_config' in info and info['model_config'] != configured_model:
+        raise ManagerError('incompatible_model', 'Checkpoint and training args disagree')
     if info.get('selection_split') != 'validation':
         raise ManagerError('invalid_input', 'Checkpoint not selected by validation')
     if Path(out_path).exists():

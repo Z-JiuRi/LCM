@@ -1,5 +1,4 @@
 .DS_Store
-.pi-glla/
 .vscode/
 
 # 第三方公开代码：本地保留，不入库；来源与提交号见 codes/repositories.json
@@ -7,12 +6,12 @@ docs/相关工作/codes/P*/
 __pycache__/
 .codex*
 
-# 可视化子目录规则
+# 可视化依赖与构建产物
 /visualizer/**/node_modules/
 /visualizer/**/dist/
-/visualizer/**/__pycache__/
-/visualizer/**/*.py[cod]
-/visualizer/**/.venv/
-/visualizer/**/*.egg-info/
 
 /reference/DeepMIMO-v4/
+
+# 本地数据与实验输出
+/exps/
+/data/

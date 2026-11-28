@@ -1,0 +1,13 @@
+# Preserve original research assets byte-for-byte across platforms.
+*.pdf binary
+*.npy binary
+*.npz binary
+*.mat binary
+*.gz binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.obj -text
+# Linux launchers must remain runnable after a Windows checkout.
+*.sh text eol=lf

@@ -1,0 +1,1780 @@
+{
+  "schema_version": 1,
+  "split_seed": "WirelessTrust-parcel-v1:20261106",
+  "data_root_at_inspection": "/nfs5/zxd/Huawei/WirelessTrust/data/csi/city-1km-batch28-run01",
+  "report_sha256": "f28d5172b2b0700e7661361d7b3f6372d44e01d710f5a7c4cd243e6cf8c9f28f",
+  "note": "Read-only inventory and proposed split; not model results or spatial independence proof.",
+  "total_rows": 29726,
+  "usable_rows": 29712,
+  "parcel_count": 61,
+  "outside_policy": "Retain all outside-parcels rows for a separate roads/parks evaluation, not base training.",
+  "within_parcel_rule": "Wider x/y axis (x on ties), distinct-level 50/25/25 cuts, exclude distance <5m from cuts; valid rows only.",
+  "splits": {
+    "base_train": {
+      "parcels": [
+        "parcel-0000",
+        "parcel-0004",
+        "parcel-0005",
+        "parcel-0007",
+        "parcel-0009",
+        "parcel-0011",
+        "parcel-0012",
+        "parcel-0015",
+        "parcel-0019",
+        "parcel-0025",
+        "parcel-0026",
+        "parcel-0027",
+        "parcel-0029",
+        "parcel-0030",
+        "parcel-0032",
+        "parcel-0034",
+        "parcel-0035",
+        "parcel-0036",
+        "parcel-0037",
+        "parcel-0040",
+        "parcel-0043",
+        "parcel-0044",
+        "parcel-0045",
+        "parcel-0047",
+        "parcel-0048",
+        "parcel-0052",
+        "parcel-0055",
+        "parcel-0058",
+        "parcel-0060"
+      ],
+      "parcel_count": 29,
+      "usable": 7625
+    },
+    "base_select": {
+      "parcels": [
+        "parcel-0003",
+        "parcel-0020",
+        "parcel-0033",
+        "parcel-0041",
+        "parcel-0049"
+      ],
+      "parcel_count": 5,
+      "usable": 1322
+    },
+    "base_recheck": {
+      "parcels": [
+        "parcel-0013",
+        "parcel-0016",
+        "parcel-0028",
+        "parcel-0053",
+        "parcel-0057"
+      ],
+      "parcel_count": 5,
+      "usable": 1451,
+      "within_counts": {
+        "collect": 739,
+        "validate": 279,
+        "service": 292,
+        "buffer": 141
+      }
+    },
+    "develop": {
+      "parcels": [
+        "parcel-0002",
+        "parcel-0006",
+        "parcel-0010",
+        "parcel-0017",
+        "parcel-0021",
+        "parcel-0022",
+        "parcel-0023",
+        "parcel-0024",
+        "parcel-0038",
+        "parcel-0050",
+        "parcel-0056"
+      ],
+      "parcel_count": 11,
+      "usable": 2853,
+      "within_counts": {
+        "collect": 1423,
+        "validate": 507,
+        "service": 580,
+        "buffer": 343
+      }
+    },
+    "final": {
+      "parcels": [
+        "parcel-0001",
+        "parcel-0008",
+        "parcel-0014",
+        "parcel-0018",
+        "parcel-0031",
+        "parcel-0039",
+        "parcel-0042",
+        "parcel-0046",
+        "parcel-0051",
+        "parcel-0054",
+        "parcel-0059"
+      ],
+      "parcel_count": 11,
+      "usable": 2538,
+      "within_counts": {
+        "collect": 1103,
+        "validate": 416,
+        "service": 606,
+        "buffer": 413
+      }
+    }
+  },
+  "parcels": [
+    {
+      "parcel": "parcel-0000",
+      "role": "lowrise",
+      "kind": "parcel",
+      "total": 129,
+      "usable": 129,
+      "sampled_restore_nmse_max": 6.923738758272894e-16,
+      "within_parcel": {
+        "axis": "y",
+        "cuts_m": [
+          125.0,
+          155.0
+        ],
+        "counts": {
+          "collect": 53,
+          "validate": 20,
+          "service": 27,
+          "buffer": 29
+        },
+        "row_index_hashes": {
+          "collect": "ba53a1c4cbfc0cb6b031fff2b74acc0b1d193b2ab144c1d32da4a89a1ef193fa",
+          "validate": "55d641caa3f7026074492c8caf01d18215d4a3ca5f7913af4f67d3edc92efb27",
+          "service": "df600e396d93e2bd4d798cb876419cacd29907f6324a66bc7da42143c8bb61f7",
+          "buffer": "6ff2040b63a7894df489bd85effce3d011a76f67a7ac41800461c681f4c0c675"
+        }
+      }
+    },
+    {
+      "parcel": "parcel-0001",
+      "role": "lowrise",
+      "kind": "parcel",
+      "total": 159,
+      "usable": 159,
+      "sampled_restore_nmse_max": 6.462360127500709e-16,
+      "within_parcel": {
+        "axis": "y",
+        "cuts_m": [
+          125.0,
+          150.0
+        ],
+        "counts": {
+          "collect": 70,
+          "validate": 20,
+          "service": 31,
+          "buffer": 38
+        },
+        "row_index_hashes": {
+          "collect": "28811ef8bb035810da0a11c6d6812ce49d6ad13d41f4ad51b4af85c480736659",
+          "validate": "1dd1621a62894d3da0775999177b9cc4ebac776f2ea32b76c0c5f424dee1428f",
+          "service": "1be7a729656b2daac81a3f1800bff89cd7d9e0ccb13863bcbf451ef542cc1e93",
+          "buffer": "689bb5e0540d5c4728118508b2354780ab432ef46322842c15bb144073084352"
+        }
+      }
+    },
+    {
+      "parcel": "parcel-0002",
+      "role": "lowrise",
+      "kind": "parcel",
+      "total": 199,
+      "usable": 199,
+      "sampled_restore_nmse_max": 6.849068236889779e-16,
+      "within_parcel": {
+        "axis": "x",
+        "cuts_m": [
+          215.0,
+          250.0
+        ],
+        "counts": {
+          "collect": 106,
+          "validate": 32,
+          "service": 35,
+          "buffer": 26
+        },
+        "row_index_hashes": {
+          "collect": "23e9713aee58210bc8f509f930a5d08180c440bd3020a6aabb641e91ed6cf16e",
+          "validate": "27e6e1af8faa189713d5d7f5b7cb692c95d43ef595b80f19a54b1dbecc2d9709",
+          "service": "a2482b37a98fcf5faff39862271aac460daee1032a29559982e536d661039b61",
+          "buffer": "bf4b43ddb22ffa285a91221cd5bef72b61f0709821b32ad8c0f9ed01500c572e"
+        }
+      }
+    },
+    {
+      "parcel": "parcel-0003",
+      "role": "lowrise",
+      "kind": "parcel",
+      "total": 323,
+      "usable": 311,
+      "sampled_restore_nmse_max": 6.524670692234646e-16,
+      "within_parcel": {
+        "axis": "y",
+        "cuts_m": [
+          75.0,
+          110.0
+        ],
+        "counts": {
+          "collect": 181,
+          "validate": 59,
+          "service": 30,
+          "buffer": 41
+        },
+        "row_index_hashes": {
+          "collect": "0ea6cf3928bd62d68d7e8f6abf69566603cab2dcd33e42b7cbac9fdca595ce3a",
+          "validate": "511828defe3d14af55f3bbe96e18daed4305797555c2ed41927c48c57693713b",
+          "service": "aa824ff178f1dc318e09961a166244e4c4d7901c133f69661c293f9ca370078c",
+          "buffer": "6732d896a247e73f37ab73a780b66e803e72337a5c51712bcd78d6aea8355ffa"
+        }
+      }
+    },
+    {
+      "parcel": "parcel-0004",
+      "role": "mixed",
+      "kind": "parcel",
+      "total": 371,
+      "usable": 371,
+      "sampled_restore_nmse_max": 7.260755980946973e-16,
+      "within_parcel": {
+        "axis": "y",
+        "cuts_m": [
+          90.0,
+          135.0
+        ],
+        "counts": {
+          "collect": 195,
+          "validate": 59,
+          "service": 79,
+          "buffer": 38
+        },
+        "row_index_hashes": {
+          "collect": "60f598debced5982eeb9430c759a77b02738cba0891174824cf92895b2a5b82c",
+          "validate": "414b5c0ff7cc90779409f71da232ed6a0ed9862bd9ca308b336f044acd7591e4",
+          "service": "f2a0c23e752809f9c73cd3d9c2ce086c30ab4e86760f5bee67ad0b8a0e5d5885",
+          "buffer": "b0f0be105ed95d15e58c12917dc1cb63c8064fee8f1b8f287e04108d71c4b59b"
+        }
+      }
+    },
+    {
+      "parcel": "parcel-0005",
+      "role": "mixed",
+      "kind": "parcel",
+      "total": 175,
+      "usable": 175,
+      "sampled_restore_nmse_max": 6.478134510217804e-16,
+      "within_parcel": {
+        "axis": "x",
+        "cuts_m": [
+          485.0,
+          525.0
+        ],
+        "counts": {
+          "collect": 102,
+          "validate": 26,
+          "service": 25,
+          "buffer": 22
+        },
+        "row_index_hashes": {
+          "collect": "be8216f23f47e2812cb3a9054ecffc2b2e9286420cbd7a9ae743548950d687f3",
+          "validate": "fdee821a367f63ec23f416edf140d8f9b41c02e45e021932ba9395df820ec0d4",
+          "service": "08cb607673ef2878a702184f943f285e06d8d48be858deb6566e672600a73632",
+          "buffer": "6a281927dcc7fc906a1927a21bc28df33020637fb573fcc74faa4adb5b81110e"
+        }
+      }
+    },
+    {
+      "parcel": "parcel-0006",
+      "role": "mixed",
+      "kind": "parcel",
+      "total": 267,
+      "usable": 267,
+      "sampled_restore_nmse_max": 7.098546499180692e-16,
+      "within_parcel": {
+        "axis": "x",
+        "cuts_m": [
+          510.0,
+          555.0
+        ],
+        "counts": {
+          "collect": 174,
+          "validate": 36,
+          "service": 39,
+          "buffer": 18
+        },
+        "row_index_hashes": {
+          "collect": "1ee68998a2877ea43a7e07ac13efd2afbe1e65bd0c7c4305c767763f4d43fe8e",
+          "validate": "b1669b24a014d8bcaa88006d2adedac552ce3e084d6a1086aa01948e917ccce7",
+          "service": "cff626ee01399d1d5c7e73edc22094eef833130af2db1af56506ff347ec30333",
+          "buffer": "21dd20f03e23ea2633dbbeb48db1588328dff2cead6e1bc26e527d46e3655c05"
+        }
+      }
+    },
+    {
+      "parcel": "parcel-0007",
+      "role": "mixed",
+      "kind": "parcel",
+      "total": 263,
+      "usable": 263,
+      "sampled_restore_nmse_max": 6.404558915419326e-16,
+      "within_parcel": {
+        "axis": "y",
+        "cuts_m": [
+          90.0,
+          135.0
+        ],
+        "counts": {
+          "collect": 94,
+          "validate": 38,
+          "service": 107,
+          "buffer": 24
+        },
+        "row_index_hashes": {
+          "collect": "577628f030eef9a781e7416cbfaf80ad31409b09e0f2275f814b522caf2b5f75",
+          "validate": "b72f03e8d687d11e4b1e8441f8ee09d2e255908641bb7f4e08ddb9d7d592ce3f",
+          "service": "e71de00f6277bd846f0e33d4bbac211fd00e15aaa4a3baf7789447a87da3a7bf",
+          "buffer": "47e00869e696a54c519156bab321337db6ab50a90f053aa3cddd144f3a4e29f7"
+        }
+      }
+    },
+    {
+      "parcel": "parcel-0008",
+      "role": "mixed",
+      "kind": "parcel",
+      "total": 172,
+      "usable": 172,
+      "sampled_restore_nmse_max": 6.807332467879741e-16,
+      "within_parcel": {
+        "axis": "x",
+        "cuts_m": [
+          755.0,
+          775.0
+        ],
+        "counts": {
+          "collect": 76,
+          "validate": 20,
+          "service": 30,
+          "buffer": 46
+        },
+        "row_index_hashes": {
+          "collect": "9a2ce2c163be08baef591619599ddeb8f7dd4dea95c9afdd97acc938d8436628",
+          "validate": "e217f30bccb7b9ec745fbd8158fe1be2e8706415bde8be816bc997f6ff1dcf8b",
+          "service": "7df3eb53f3a6314816291c1fc72c3f58b20e48979dc376e33a5905f6bcc3d015",
+          "buffer": "c2928f7f97058643301e64fd7d6ac6ff09846dd2b3cf6df82a4b9f3648b35f28"
+        }
+      }
+    },
+    {
+      "parcel": "parcel-0009",
+      "role": "mixed",
+      "kind": "parcel",
+      "total": 271,
+      "usable": 271,
+      "sampled_restore_nmse_max": 7.181378843870229e-16,
+      "within_parcel": {
+        "axis": "x",
+        "cuts_m": [
+          760.0,
+          790.0
+        ],
+        "counts": {
+          "collect": 146,
+          "validate": 46,
+          "service": 56,
+          "buffer": 23
+        },
+        "row_index_hashes": {
+          "collect": "f4ef51e1212fd8a0ef6d7322d087172128d23cabec1f7f59fa3d8af9c9b07070",
+          "validate": "7909297044ec47eeee05ca788d2f7aecf1a3c960acb4101ad48950d4e308ac30",
+          "service": "6a5240df818418f92b5525896b4ac456f01d6aad8a5b266c02acb99b725cd0ec",
+          "buffer": "82d2be899fdd4c12de783d7e74810e7614278635d7d9b8a9490596f0848b2a9a"
+        }
+      }
+    },
+    {
+      "parcel": "parcel-0010",
+      "role": "midrise",
+      "kind": "parcel",
+      "total": 599,
+      "usable": 599,
+      "sampled_restore_nmse_max": 7.129139470522208e-16,
+      "within_parcel": {
+        "axis": "y",
+        "cuts_m": [
+          110.0,
+          165.0
+        ],
+        "counts": {
+          "collect": 268,
+          "validate": 125,
+          "service": 144,
+          "buffer": 62
+        },
+        "row_index_hashes": {
+          "collect": "34e44477630ab1f94505eefef9655f752d16429ad88a171cdd6af4fb24b89f11",
+          "validate": "b7c07d1803979ae90a59a2f47bc07919348e2bcf0cc2ec19a0eae8166fcb959d",
+          "service": "6fb6ebaa3a13dc0d46e0b9aab8511155250662c7ce4e75b6ce858ec020ff988e",
+          "buffer": "1233443451eae0b48a7282e02c92f3680004908693057d39b44321b2b3a29ca3"
+        }
+      }
+    },
+    {
+      "parcel": "parcel-0011",
+      "role": "midrise",
+      "kind": "parcel",
+      "total": 105,
+      "usable": 105,
+      "sampled_restore_nmse_max": 6.740773608627944e-16,
+      "within_parcel": {
+        "axis": "y",
+        "cuts_m": [
+          140.0,
+          185.0
+        ],
+        "counts": {
+          "collect": 36,
+          "validate": 16,
+          "service": 38,
+          "buffer": 15
+        },
+        "row_index_hashes": {
+          "collect": "005cc4e09c998ee85dcfd602a61c56cdab9319e76d2bc09424ac37ee48909f7a",
+          "validate": "f89aaf227fe8e2fd452569a93bf64007f1f81b9a25bde8df6937b542780c98f6",
+          "service": "9893b4015042fe2eaf238e941613298ef372385225e9de274345541f1f2998fa",
+          "buffer": "5a92c6b61ec5ca8ec0f7deb864aeb1931aa642459d81544cc0e9ca339048bdbc"
+        }
+      }
+    },
+    {
+      "parcel": "parcel-0012",
+      "role": "midrise",
+      "kind": "parcel",
+      "total": 314,
+      "usable": 314,
+      "sampled_restore_nmse_max": 6.725898143941526e-16,
+      "within_parcel": {
+        "axis": "x",
+        "cuts_m": [
+          70.0,
+          105.0
+        ],
+        "counts": {
+          "collect": 174,
+          "validate": 30,
+          "service": 60,
+          "buffer": 50
+        },
+        "row_index_hashes": {
+          "collect": "a0d3b762dd619a443078518ccdfdcbec7bee43cd8235872154843ccdf35e51d6",
+          "validate": "b303bb5cda863b3f7804269bdfbc63f6d1e70d5502a58119c8db52d6ce29f281",
+          "service": "2b2b921b212523038aa3ba0f0e1a344add181521f5286e823368b41e13cb4a6c",
+          "buffer": "2589a224f71f0988c3ba6c5b3644ec64b2158bc6915d22615212b210d972f0cf"
+        }
+      }
+    },
+    {
+      "parcel": "parcel-0013",
+      "role": "lowrise",
+      "kind": "parcel",
+      "total": 271,
+      "usable": 271,
+      "sampled_restore_nmse_max": 6.82912670543803e-16,
+      "within_parcel": {
+        "axis": "x",
+        "cuts_m": [
+          80.0,
+          120.0
+        ],
+        "counts": {
+          "collect": 141,
+          "validate": 39,
+          "service": 66,
+          "buffer": 25
+        },
+        "row_index_hashes": {
+          "collect": "d075495652a55137ccdfe684a039ca31cc396f80c7a0a508c114d0b0f7b50660",
+          "validate": "b662f625cd4a529ad29647fda342408bf14207ed386f76182b2923c4df27bb66",
+          "service": "645581f8f1b57e8a09ee54bf3df8855d0c791520cc209405993253bc70ecf420",
+          "buffer": "0b200e8004221448fb9bff75007a374570142ddf68d99dc04df344029105f1ae"
+        }
+      }
+    },
+    {
+      "parcel": "parcel-0014",
+      "role": "fine",
+      "kind": "parcel",
+      "total": 189,
+      "usable": 189,
+      "sampled_restore_nmse_max": 6.857113807214055e-16,
+      "within_parcel": {
+        "axis": "y",
+        "cuts_m": [
+          270.0,
+          310.0
+        ],
+        "counts": {
+          "collect": 69,
+          "validate": 31,
+          "service": 62,
+          "buffer": 27
+        },
+        "row_index_hashes": {
+          "collect": "50132f7f3d3e383994ae9b6d4814eac934b3f23b77a23e0f3784197d9a3ae3e7",
+          "validate": "2218327d9baecaa9f9c11b99c4c57e1d0717489bf715ad7c4882089c33b70460",
+          "service": "ad94baeea3cc2e0dfa71ff9444a198577161b062c4f0d8e0f23fcb2940a6365d",
+          "buffer": "65524e996f136ed7cf7d6caf239dc23727034c3719726216ff0aafd03559ae61"
+        }
+      }
+    },
+    {
+      "parcel": "parcel-0015",
+      "role": "midrise",
+      "kind": "parcel",
+      "total": 320,
+      "usable": 320,
+      "sampled_restore_nmse_max": 7.199688393259357e-16,
+      "within_parcel": {
+        "axis": "y",
+        "cuts_m": [
+          275.0,
+          310.0
+        ],
+        "counts": {
+          "collect": 116,
+          "validate": 66,
+          "service": 93,
+          "buffer": 45
+        },
+        "row_index_hashes": {
+          "collect": "63540ce47f2fb8f93ac910c93a1224a45c243e5ef3342fd0b593f2a63abc31ca",
+          "validate": "ba1279f6c1ee3d0165d713a122382898a7459df2198e00a2283f15ad603b1a2f",
+          "service": "716ff4b539dd7b32addf40349ff1e19b8fb98bfe8220fe647bc12541a00ab6f8",
+          "buffer": "d936e3e81970bf1b7a06b9c834b198f30fc203b7cce99c1ec71a82d287f982c6"
+        }
+      }
+    },
+    {
+      "parcel": "parcel-0016",
+      "role": "mixed",
+      "kind": "parcel",
+      "total": 300,
+      "usable": 300,
+      "sampled_restore_nmse_max": 7.095697508354113e-16,
+      "within_parcel": {
+        "axis": "y",
+        "cuts_m": [
+          275.0,
+          310.0
+        ],
+        "counts": {
+          "collect": 151,
+          "validate": 64,
+          "service": 50,
+          "buffer": 35
+        },
+        "row_index_hashes": {
+          "collect": "dd8a786f362286cabc2f736592449fd783fef4fe1c88303e69e07a23de7a583c",
+          "validate": "e1352315e22aed3e85394d01123753549645dd8e4cb9e2cc9d0af0ccc836b151",
+          "service": "9b86a41611b2dd0d96bf031efbb193aae838324e3d098a04aa88fe6a71ee17b4",
+          "buffer": "2e86fa9b614cb763809025c700602feac79e3b51b692194f0cdaf40c87d11336"
+        }
+      }
+    },
+    {
+      "parcel": "parcel-0017",
+      "role": "mixed",
+      "kind": "parcel",
+      "total": 129,
+      "usable": 129,
+      "sampled_restore_nmse_max": 6.801709016311453e-16,
+      "within_parcel": {
+        "axis": "x",
+        "cuts_m": [
+          530.0,
+          560.0
+        ],
+        "counts": {
+          "collect": 66,
+          "validate": 18,
+          "service": 21,
+          "buffer": 24
+        },
+        "row_index_hashes": {
+          "collect": "74c7722ab2b095d4d26f2d3af77f5530f5c1bfc9ac03c1bae7b595998508f8e4",
+          "validate": "78c07ab7e82f4174bb10be25ea3714c2edbc40457ce5ada792521d1fb4028c26",
+          "service": "1400a04f0aa3941038bd8d230ab0964db37f803631da4ce25eeadb6af8322b15",
+          "buffer": "901f1854151acc5727047f56cb68637015cee678dbb215577c1ea808b1fb116c"
+        }
+      }
+    },
+    {
+      "parcel": "parcel-0018",
+      "role": "mixed",
+      "kind": "parcel",
+      "total": 123,
+      "usable": 123,
+      "sampled_restore_nmse_max": 7.372321179573745e-16,
+      "within_parcel": {
+        "axis": "x",
+        "cuts_m": [
+          535.0,
+          565.0
+        ],
+        "counts": {
+          "collect": 71,
+          "validate": 22,
+          "service": 16,
+          "buffer": 14
+        },
+        "row_index_hashes": {
+          "collect": "12e663849d7b2434eefff88d623e4d2e54c5b276ec31dddbf6ccb0acd03de411",
+          "validate": "e2d1efdb09610e62cc61784c0e5f5c70d790dc27cbc78adcf6c83ae0194d4079",
+          "service": "b25a0b58cb515a31d3b2da4c1768ac48e55171067b1668d0a768ac3ca4d99df2",
+          "buffer": "42d6300acbc4aa687bf47227dcf06550f19270ad8c915efc050b5a506187dc62"
+        }
+      }
+    },
+    {
+      "parcel": "parcel-0019",
+      "role": "mixed",
+      "kind": "parcel",
+      "total": 212,
+      "usable": 212,
+      "sampled_restore_nmse_max": 6.983500246454608e-16,
+      "within_parcel": {
+        "axis": "y",
+        "cuts_m": [
+          265.0,
+          295.0
+        ],
+        "counts": {
+          "collect": 121,
+          "validate": 25,
+          "service": 26,
+          "buffer": 40
+        },
+        "row_index_hashes": {
+          "collect": "bb9fd43dba9ef9ddbaafd6053a118efbf974c1bd6304ea7b8784aa6729297acf",
+          "validate": "b5f890813ef049642fad8365dd6f03409f0c841a2b92506a2dea27225c684c4b",
+          "service": "6f0471cebce69692ac2425d26f8b57147d8e174f13302951175595e24dd983f3",
+          "buffer": "364945dc21aee12f80f2cf43fec3dbea3f667623e037874f08401fa5b363e5fe"
+        }
+      }
+    },
+    {
+      "parcel": "parcel-0020",
+      "role": "mixed",
+      "kind": "parcel",
+      "total": 276,
+      "usable": 276,
+      "sampled_restore_nmse_max": 6.603801944784588e-16,
+      "within_parcel": {
+        "axis": "y",
+        "cuts_m": [
+          280.0,
+          310.0
+        ],
+        "counts": {
+          "collect": 119,
+          "validate": 45,
+          "service": 71,
+          "buffer": 41
+        },
+        "row_index_hashes": {
+          "collect": "759ebf6c2f74fcaee6276186844269dee85783a0e63bac1a1fa1417975b5c59a",
+          "validate": "89d653a0cc2164f355dfa7643db1eebd0a6daf377f5424587a20c4c33e45d8ea",
+          "service": "ffb1e92b96bd3217bf84feaa2485ad819bb5afbc0d6a787abce89c959edef404",
+          "buffer": "9efb49c85c4487fdf2e6b049a771c3eecba02862594f3d383dd51607f7f2abd7"
+        }
+      }
+    },
+    {
+      "parcel": "parcel-0021",
+      "role": "midrise",
+      "kind": "parcel",
+      "total": 340,
+      "usable": 340,
+      "sampled_restore_nmse_max": 6.613174573591072e-16,
+      "within_parcel": {
+        "axis": "y",
+        "cuts_m": [
+          305.0,
+          345.0
+        ],
+        "counts": {
+          "collect": 165,
+          "validate": 78,
+          "service": 49,
+          "buffer": 48
+        },
+        "row_index_hashes": {
+          "collect": "9ba7a19821d07b59d9edf702e3d3f4b45994c20bf77b2b761318741cc0444ec5",
+          "validate": "0da0641d5146bc32244992436bb0f85c63612910ccc5b3f775c35f3acfbd1fe2",
+          "service": "24db2fb5b4b7c6199e2a486aae029a2da0c891755e2093581f6c76edd47a1800",
+          "buffer": "107f6c789dc87cce857d485c141a32b97dda3ab55ed02dfe34d66ea042799229"
+        }
+      }
+    },
+    {
+      "parcel": "parcel-0022",
+      "role": "midrise",
+      "kind": "parcel",
+      "total": 125,
+      "usable": 125,
+      "sampled_restore_nmse_max": 7.058098353295632e-16,
+      "within_parcel": {
+        "axis": "y",
+        "cuts_m": [
+          345.0,
+          385.0
+        ],
+        "counts": {
+          "collect": 67,
+          "validate": 14,
+          "service": 36,
+          "buffer": 8
+        },
+        "row_index_hashes": {
+          "collect": "ae94479a30f96d5aaeddb05de54f4e58cf45169df22be4c87db69c5c4a0ed358",
+          "validate": "b5592c7578292a25e1eaa9f32647aeba87b919067db8346a1060247d22d85ba1",
+          "service": "e2459282718da8e62429e55a24c98d040e62552c7bca077df00d18d1cc18643b",
+          "buffer": "e20aa5e71cf0b651761b775f2f1cae413be6d2a444d55a0029c615d9810b07e5"
+        }
+      }
+    },
+    {
+      "parcel": "parcel-0023",
+      "role": "fine",
+      "kind": "parcel",
+      "total": 173,
+      "usable": 173,
+      "sampled_restore_nmse_max": 6.558580550017173e-16,
+      "within_parcel": {
+        "axis": "x",
+        "cuts_m": [
+          265.0,
+          295.0
+        ],
+        "counts": {
+          "collect": 76,
+          "validate": 30,
+          "service": 42,
+          "buffer": 25
+        },
+        "row_index_hashes": {
+          "collect": "0c16529d960f68b46cda99ba1fb647651fde2f85132191d24333da48019365ea",
+          "validate": "3bd61eb0a63abfd57775250873c442ab9f178dffe2de216a1d66691e36f1a415",
+          "service": "fd0e55c9782af880d70dc2890912246168b560daaf272845d34d023f111d6053",
+          "buffer": "dc61709fa839b3b656c52999f81f838ef64be62817957292bc79713a15605977"
+        }
+      }
+    },
+    {
+      "parcel": "parcel-0024",
+      "role": "fine",
+      "kind": "parcel",
+      "total": 89,
+      "usable": 89,
+      "sampled_restore_nmse_max": 6.995820685153638e-16,
+      "within_parcel": {
+        "axis": "y",
+        "cuts_m": [
+          520.0,
+          540.0
+        ],
+        "counts": {
+          "collect": 22,
+          "validate": 5,
+          "service": 42,
+          "buffer": 20
+        },
+        "row_index_hashes": {
+          "collect": "63b84c299ffa6a8a571ecb54dde129c4822b689311d6e7b8c918b099713a311c",
+          "validate": "3e795c5485ab0138c5289a87c69f72164af6e24cd406fd1bd513781f8fce1432",
+          "service": "6f6ea1a2ce13957c57333678ea1239ffcc9d0c98dbf0f33c8c1cc2ebcace0fa3",
+          "buffer": "691f850364e05dd50878620d258ce17bfb1f9f46245a6cf4ce02d7310e1b3bb4"
+        }
+      }
+    },
+    {
+      "parcel": "parcel-0025",
+      "role": "midrise",
+      "kind": "parcel",
+      "total": 143,
+      "usable": 143,
+      "sampled_restore_nmse_max": 6.994584123507098e-16,
+      "within_parcel": {
+        "axis": "y",
+        "cuts_m": [
+          520.0,
+          545.0
+        ],
+        "counts": {
+          "collect": 77,
+          "validate": 29,
+          "service": 12,
+          "buffer": 25
+        },
+        "row_index_hashes": {
+          "collect": "2e3cc2383d9ea0bbf8dd4bcfcadd406c5a2ecee0a11ce0e016caa9e9dd19cb12",
+          "validate": "4917ef6901fdebbb27c465236723bac1e2ba9bda425a0c81413ce2d2f3806624",
+          "service": "e6a20d06d8385b5be64ce63fbbfc7705c29d4c630b22518deb0385f3ca2ec425",
+          "buffer": "d89608641906aa18a81c994b19fe5de5f0677a8f5ab29196efcea031841d5311"
+        }
+      }
+    },
+    {
+      "parcel": "parcel-0026",
+      "role": "fine",
+      "kind": "parcel",
+      "total": 144,
+      "usable": 144,
+      "sampled_restore_nmse_max": 6.99052611519373e-16,
+      "within_parcel": {
+        "axis": "x",
+        "cuts_m": [
+          155.0,
+          175.0
+        ],
+        "counts": {
+          "collect": 58,
+          "validate": 14,
+          "service": 35,
+          "buffer": 37
+        },
+        "row_index_hashes": {
+          "collect": "3fec46bdf318e1818833a24c6be2ba21be4711310d95914061b805dd3db31a4a",
+          "validate": "58f5ed4e7ef416e77af56314a327531037e3956301d81ae8b81b4029c62c74d2",
+          "service": "d47613809660dd492f9f4a7ee54261794043f23cbda96cf348fbba5ac62d6239",
+          "buffer": "268c6067b43908523cb3feb1552cce471729b9aaae4faac7595232bf37a7e111"
+        }
+      }
+    },
+    {
+      "parcel": "parcel-0027",
+      "role": "fine",
+      "kind": "parcel",
+      "total": 174,
+      "usable": 173,
+      "sampled_restore_nmse_max": 6.659986647773975e-16,
+      "within_parcel": {
+        "axis": "x",
+        "cuts_m": [
+          60.0,
+          90.0
+        ],
+        "counts": {
+          "collect": 95,
+          "validate": 20,
+          "service": 24,
+          "buffer": 34
+        },
+        "row_index_hashes": {
+          "collect": "e5bb41b6dd8ec9f62b8619af3c00d65770fe39f8400c7aee0258f72143fd756a",
+          "validate": "99b7f56eedac8814504161fae59801537f48a71accaf0ef5225ac006701645cd",
+          "service": "89ccafe6f1a787c3c799dc8353888b8a726d7990da89a6e79df70176ea8a2f03",
+          "buffer": "56a007f7e460662c0b5ada2a72a56af245e1c7055f32033f7d1545b222919f76"
+        }
+      }
+    },
+    {
+      "parcel": "parcel-0028",
+      "role": "fine",
+      "kind": "parcel",
+      "total": 195,
+      "usable": 194,
+      "sampled_restore_nmse_max": 6.963924927767345e-16,
+      "within_parcel": {
+        "axis": "x",
+        "cuts_m": [
+          60.0,
+          90.0
+        ],
+        "counts": {
+          "collect": 92,
+          "validate": 62,
+          "service": 26,
+          "buffer": 14
+        },
+        "row_index_hashes": {
+          "collect": "1116898731eca7223daa4ee0d58168ab69ce3db2e632d1a26cea5c46a75c2d31",
+          "validate": "cf8db87e564046cb9a166c63fbe4adbcceb78501edf782e6bc4714391e0a9951",
+          "service": "f96a1a7dda7cfae6f3355b74d3a1b7685ad77718cbf5affd6920841baf2a6b69",
+          "buffer": "912f129ec3b55efd06521ebaf7254c75e1e2ea8b49c2027603d2306f2bbe343a"
+        }
+      }
+    },
+    {
+      "parcel": "parcel-0029",
+      "role": "fine",
+      "kind": "parcel",
+      "total": 77,
+      "usable": 77,
+      "sampled_restore_nmse_max": 6.957748061720328e-16,
+      "within_parcel": {
+        "axis": "y",
+        "cuts_m": [
+          515.0,
+          535.0
+        ],
+        "counts": {
+          "collect": 28,
+          "validate": 12,
+          "service": 19,
+          "buffer": 18
+        },
+        "row_index_hashes": {
+          "collect": "361f4a82bec225bfdd0cb181cc5541d3bde80bbe8ee3498c0eb21f96996fcf0d",
+          "validate": "42c45fa24707e92279239541339c76ab51c93e37d30b218beb088e04176319a6",
+          "service": "775bdbbcaaa77cf873f6f13da64121c254b3b195a6b9aa2498937b250d2fc1a3",
+          "buffer": "4eb13a3c3fe1d4f7fcc7825cbdac745ff150eeaaa3fc96e1917a30e27e1a8a84"
+        }
+      }
+    },
+    {
+      "parcel": "parcel-0030",
+      "role": "fine",
+      "kind": "parcel",
+      "total": 237,
+      "usable": 237,
+      "sampled_restore_nmse_max": 6.893263874051715e-16,
+      "within_parcel": {
+        "axis": "x",
+        "cuts_m": [
+          85.0,
+          125.0
+        ],
+        "counts": {
+          "collect": 110,
+          "validate": 38,
+          "service": 61,
+          "buffer": 28
+        },
+        "row_index_hashes": {
+          "collect": "0770f87e26e8a4e7a6192bd2c10d85a7a8a7733729d4767c0631b3b4c2c976cd",
+          "validate": "5dd32f353bb78f8dabdbd827ee4cdbec30b6aed07466b62c5bbac7a8ab375b4d",
+          "service": "987213e631bc32a4e01916e36ecd2eb06d7f46aecff94f1657512bf1003735a9",
+          "buffer": "dd2eff195a880a9d55e6bbeb685f382851cac5f6e2b9e4f65785861a2714f715"
+        }
+      }
+    },
+    {
+      "parcel": "parcel-0031",
+      "role": "fine",
+      "kind": "parcel",
+      "total": 148,
+      "usable": 148,
+      "sampled_restore_nmse_max": 6.552289787220715e-16,
+      "within_parcel": {
+        "axis": "y",
+        "cuts_m": [
+          715.0,
+          750.0
+        ],
+        "counts": {
+          "collect": 58,
+          "validate": 23,
+          "service": 36,
+          "buffer": 31
+        },
+        "row_index_hashes": {
+          "collect": "c1656475fc999f97ca2ec6aeba05279808577acd64162ecb476dfd52c10da2cc",
+          "validate": "138cc6dd7324e793f6f707571544620a63f111448450e3880296e7fbb1c45b8e",
+          "service": "63b9fe3f2f5377ea88d849f21f0478e176c1f5601a2e4f93ad8f51ebb0bd3dde",
+          "buffer": "0250d9876c20d57758a5088060689321a140d1b727923086aea392948790d381"
+        }
+      }
+    },
+    {
+      "parcel": "parcel-0032",
+      "role": "fine",
+      "kind": "parcel",
+      "total": 181,
+      "usable": 181,
+      "sampled_restore_nmse_max": 6.37468748800611e-16,
+      "within_parcel": {
+        "axis": "y",
+        "cuts_m": [
+          705.0,
+          735.0
+        ],
+        "counts": {
+          "collect": 95,
+          "validate": 26,
+          "service": 36,
+          "buffer": 24
+        },
+        "row_index_hashes": {
+          "collect": "06a14f6bd95cc49252e9c5f53ac9bf710a4534ca47af7f685e1d568767122371",
+          "validate": "5263b7808fd01a77117d81b97904f65a7b253ba2610b557288711108c7457a97",
+          "service": "18b0d76c7aebb15774894ba25bd37cca9d8530eb2264034ed81d657de6b3f8fe",
+          "buffer": "595412e1f4891bd51682d340263c8191fd6c35a2bd276b269fb524a30578a5b5"
+        }
+      }
+    },
+    {
+      "parcel": "parcel-0033",
+      "role": "fine",
+      "kind": "parcel",
+      "total": 131,
+      "usable": 131,
+      "sampled_restore_nmse_max": 6.969823260480359e-16,
+      "within_parcel": {
+        "axis": "x",
+        "cuts_m": [
+          225.0,
+          260.0
+        ],
+        "counts": {
+          "collect": 68,
+          "validate": 24,
+          "service": 24,
+          "buffer": 15
+        },
+        "row_index_hashes": {
+          "collect": "11f75a59a5ae00f8f829992404d70ce975bb419264c19e2f7e242dd1b3b91a27",
+          "validate": "21edb72a1b46fd92fe2adc504a616fa86b3ad22e822b12c9de244f8b5aafb5d1",
+          "service": "ab44d932798309bf1427ca710fed1aa59358f069a393158c24f3bb33708ce6eb",
+          "buffer": "df04e1ae1a5f3f3ce05dd866831c68c5df6325e6ec8c40472fee1eeebab7743f"
+        }
+      }
+    },
+    {
+      "parcel": "parcel-0034",
+      "role": "midrise",
+      "kind": "parcel",
+      "total": 166,
+      "usable": 166,
+      "sampled_restore_nmse_max": 7.0032941419184335e-16,
+      "within_parcel": {
+        "axis": "y",
+        "cuts_m": [
+          630.0,
+          650.0
+        ],
+        "counts": {
+          "collect": 72,
+          "validate": 17,
+          "service": 43,
+          "buffer": 34
+        },
+        "row_index_hashes": {
+          "collect": "a398f379a6ed2541db87a7722395688a2acebde180f8f3db3786b22ee01422c2",
+          "validate": "3339883be962c462b2e7d57a23377229b7f6db822cf268bbc408bd58466d6df4",
+          "service": "6c3fe2f9bc9248ab4b419cd7f32542f822f3a3dca40e50bf6c64dca710ffcd8b",
+          "buffer": "b1195f25e15eb74b243778f8daf42403682c2fc1e8c4b5c95e9a9ecc3fc8f5a1"
+        }
+      }
+    },
+    {
+      "parcel": "parcel-0035",
+      "role": "fine",
+      "kind": "parcel",
+      "total": 123,
+      "usable": 123,
+      "sampled_restore_nmse_max": 7.064938823954713e-16,
+      "within_parcel": {
+        "axis": "y",
+        "cuts_m": [
+          630.0,
+          655.0
+        ],
+        "counts": {
+          "collect": 46,
+          "validate": 22,
+          "service": 36,
+          "buffer": 19
+        },
+        "row_index_hashes": {
+          "collect": "1552b9eb7672663dd7fdfa82dac0ff62a3bfdbfb4731e2a15870fcc428847f18",
+          "validate": "ef12dc3490b4ac36f1f51e9736dbc0b6753ecb3716efa913727dadce23d9e5d0",
+          "service": "30193dcc53e846e87e3276a654951fc402676c669fa3a5a669f214a1ae79b4c6",
+          "buffer": "1acf83dea4b9b14c76817093983a37487760c3546c5bd3d64324a54fda1c4e30"
+        }
+      }
+    },
+    {
+      "parcel": "parcel-0036",
+      "role": "midrise",
+      "kind": "parcel",
+      "total": 219,
+      "usable": 219,
+      "sampled_restore_nmse_max": 5.351287183703926e-16,
+      "within_parcel": {
+        "axis": "x",
+        "cuts_m": [
+          725.0,
+          765.0
+        ],
+        "counts": {
+          "collect": 80,
+          "validate": 41,
+          "service": 62,
+          "buffer": 36
+        },
+        "row_index_hashes": {
+          "collect": "e5b89c2013df76423a09e629b01e189cf40f890919e26618b4c4481c5889d726",
+          "validate": "74669eb6236da3ec094757aa1cc2596b3b37b91db9f21f8d07d8149591f6ae34",
+          "service": "cb339fbdb35bf8ec35144b91883ea98ae3186aa4094d917f5664ac4bf5d91304",
+          "buffer": "287b36ec912a7ee7aef1de61c34b87fafe9d399ff6910b26410a4a14bccf8f0e"
+        }
+      }
+    },
+    {
+      "parcel": "parcel-0037",
+      "role": "midrise",
+      "kind": "parcel",
+      "total": 340,
+      "usable": 340,
+      "sampled_restore_nmse_max": 6.652517649040753e-16,
+      "within_parcel": {
+        "axis": "y",
+        "cuts_m": [
+          575.0,
+          620.0
+        ],
+        "counts": {
+          "collect": 136,
+          "validate": 47,
+          "service": 106,
+          "buffer": 51
+        },
+        "row_index_hashes": {
+          "collect": "143163b183376d12bd50b5073ffd4659b951a2d844754a991575844d7d7f6ac6",
+          "validate": "4b6feb81070aa88917f76e63195f8bc36606c78dfb3bef91a980d672da0b7eed",
+          "service": "5aa4b35f71e21d9528459d4cd7306ae7f7522a0e0f73669989c7fb78f69044c1",
+          "buffer": "5d0a7c9c5e8263b871b0838ea78f2d573e12932531c486b37c61bf6b7c970e76"
+        }
+      }
+    },
+    {
+      "parcel": "parcel-0038",
+      "role": "midrise",
+      "kind": "parcel",
+      "total": 148,
+      "usable": 148,
+      "sampled_restore_nmse_max": 6.532995053954144e-16,
+      "within_parcel": {
+        "axis": "y",
+        "cuts_m": [
+          725.0,
+          745.0
+        ],
+        "counts": {
+          "collect": 71,
+          "validate": 12,
+          "service": 38,
+          "buffer": 27
+        },
+        "row_index_hashes": {
+          "collect": "3d856cdd7c352201f761e4314923f8e2019cff18597004af2bae61936b382019",
+          "validate": "f362d5c41d10d6aa89a3cb681cacc0cf307ccb1bb79ce3141c0e7fcf28caef72",
+          "service": "8fc6a03431a0f846d2f4ee2c13c1f0db64714c8b21de72e23e7f7d8e60b19ef6",
+          "buffer": "12518c68d5c38b1659dd8e22c6562a854e1a396010c58de3ad217ce4660a046a"
+        }
+      }
+    },
+    {
+      "parcel": "parcel-0039",
+      "role": "midrise",
+      "kind": "parcel",
+      "total": 296,
+      "usable": 296,
+      "sampled_restore_nmse_max": 6.558005142660454e-16,
+      "within_parcel": {
+        "axis": "y",
+        "cuts_m": [
+          715.0,
+          745.0
+        ],
+        "counts": {
+          "collect": 108,
+          "validate": 48,
+          "service": 89,
+          "buffer": 51
+        },
+        "row_index_hashes": {
+          "collect": "47a82c971165caeaafd50993087ba11c9dc6150b8df01dcab055d1c38a46f340",
+          "validate": "d234a79d573a801131536a37a2425248f6dfd425e1a8e49431db0b4a1d291518",
+          "service": "0294e83a879bb301d7c7d0f95c3865f5eeaf969e162cd7b9c1914334ebf62725",
+          "buffer": "e3a46c8f71c647c79492a2aa3449c3ee71494fae42f01ef4873f5ece9e72c1a7"
+        }
+      }
+    },
+    {
+      "parcel": "parcel-0040",
+      "role": "midrise",
+      "kind": "parcel",
+      "total": 269,
+      "usable": 269,
+      "sampled_restore_nmse_max": 7.581895097196237e-16,
+      "within_parcel": {
+        "axis": "x",
+        "cuts_m": [
+          485.0,
+          555.0
+        ],
+        "counts": {
+          "collect": 162,
+          "validate": 43,
+          "service": 52,
+          "buffer": 12
+        },
+        "row_index_hashes": {
+          "collect": "8bda4a5b2541fe9358d52757cc16d329e89330059ff7cf1d8f2987886090cbf4",
+          "validate": "51d31925d67277e6f5522fd4804fb5a70e71ec542c51c3592b56e6d452dde05d",
+          "service": "e8b20a600cabd865c00a2389f4545a1a4233759539745215fb2b5771bb2e6478",
+          "buffer": "d8a7aac74e053ed1eaf79fded0eb09f3b21618dc88b2e0b97acbdabbf7ad94dc"
+        }
+      }
+    },
+    {
+      "parcel": "parcel-0041",
+      "role": "midrise",
+      "kind": "parcel",
+      "total": 321,
+      "usable": 321,
+      "sampled_restore_nmse_max": 6.558296220522734e-16,
+      "within_parcel": {
+        "axis": "y",
+        "cuts_m": [
+          655.0,
+          700.0
+        ],
+        "counts": {
+          "collect": 150,
+          "validate": 77,
+          "service": 66,
+          "buffer": 28
+        },
+        "row_index_hashes": {
+          "collect": "9d73216a20077cc89c64509b2bc5f611e9f3e5517b4b26289bdd812c1f6bfb7c",
+          "validate": "76b54eefc27f0993e16915c701638e44804e111aa0f118051bcada7c2ad2451a",
+          "service": "796d8b2ad3dcbd0df9a3cf06a46bc4cf0ed5f42d30de0c43cfffc4c82e5349d1",
+          "buffer": "2e616bfb5e84203317046335e551da288fc224730b5bc92a15fc0fa7d8f16ecb"
+        }
+      }
+    },
+    {
+      "parcel": "parcel-0042",
+      "role": "midrise",
+      "kind": "parcel",
+      "total": 215,
+      "usable": 215,
+      "sampled_restore_nmse_max": 6.817963779538177e-16,
+      "within_parcel": {
+        "axis": "y",
+        "cuts_m": [
+          705.0,
+          735.0
+        ],
+        "counts": {
+          "collect": 72,
+          "validate": 39,
+          "service": 56,
+          "buffer": 48
+        },
+        "row_index_hashes": {
+          "collect": "0120ac7da06419b8157e173efe64ad9071f3bc1d71f83cd569bb4950b9cf1f13",
+          "validate": "d45febad9426937db05ace42444af700ab2677562447e87503bd12590138aca7",
+          "service": "015b515f3cfeafcf05d807f368ec1286fcf245e3df29f883d703010801e76035",
+          "buffer": "59d23c53c3b9cf2db643dab54e64ec5aed80653267a13ae4d3981f749ca14ee3"
+        }
+      }
+    },
+    {
+      "parcel": "parcel-0043",
+      "role": "midrise",
+      "kind": "parcel",
+      "total": 109,
+      "usable": 109,
+      "sampled_restore_nmse_max": 6.529533612421923e-16,
+      "within_parcel": {
+        "axis": "y",
+        "cuts_m": [
+          730.0,
+          750.0
+        ],
+        "counts": {
+          "collect": 33,
+          "validate": 13,
+          "service": 34,
+          "buffer": 29
+        },
+        "row_index_hashes": {
+          "collect": "789d6189e5fcc00eef876c0fb370db48155b7168f123426b2c26ecdf6b646d6d",
+          "validate": "b0188a4ed02c235c119c32f9e19d81573d18b26d70d35e97dc7834a29d7c56a1",
+          "service": "a7a7c502e159b44108c6816e571a91b9818417cab421fd3082bfaf2aff29b225",
+          "buffer": "a0567443417f16fb13df6282d303ccd9befbe599a94a7cd46bde4d36ded734a9"
+        }
+      }
+    },
+    {
+      "parcel": "parcel-0044",
+      "role": "midrise",
+      "kind": "parcel",
+      "total": 183,
+      "usable": 183,
+      "sampled_restore_nmse_max": 6.946950898339019e-16,
+      "within_parcel": {
+        "axis": "y",
+        "cuts_m": [
+          590.0,
+          660.0
+        ],
+        "counts": {
+          "collect": 107,
+          "validate": 43,
+          "service": 18,
+          "buffer": 15
+        },
+        "row_index_hashes": {
+          "collect": "5964991acabd44723b9e9e9c1f56fa32452fb5aa324c19098fed99def666c1ec",
+          "validate": "ff917db5456fec3f28dbbedc49b6d1eb6ae272e8930487c8a623a4bd8655766c",
+          "service": "dfa934ba2cea01048bf65205d6b98cf8400b5c2af63f1e5488d85ff24e88ed3c",
+          "buffer": "9701debefd420cd8be873c4fc9b99693070f4fb01f3b276bf8c5ff518b4353bc"
+        }
+      }
+    },
+    {
+      "parcel": "parcel-0045",
+      "role": "midrise",
+      "kind": "parcel",
+      "total": 174,
+      "usable": 174,
+      "sampled_restore_nmse_max": 6.639729075765494e-16,
+      "within_parcel": {
+        "axis": "x",
+        "cuts_m": [
+          865.0,
+          890.0
+        ],
+        "counts": {
+          "collect": 78,
+          "validate": 22,
+          "service": 39,
+          "buffer": 35
+        },
+        "row_index_hashes": {
+          "collect": "e798d909028f849953858894afd403de4dbe662144898b80cd8d7a436ed0beda",
+          "validate": "115e81d768b7bd2942b06e0df175151dcc4e955e65097d5b112aba2323c88753",
+          "service": "187a02bc4493bc417ff82ff902f0a63fe3ec412de476692e204ec16e138aab74",
+          "buffer": "3e6396c40a3c259bceadbc75e888f553aeb8a1dc858a3a00b9a1696ff4f0ad60"
+        }
+      }
+    },
+    {
+      "parcel": "parcel-0046",
+      "role": "midrise",
+      "kind": "parcel",
+      "total": 191,
+      "usable": 191,
+      "sampled_restore_nmse_max": 6.788835708700412e-16,
+      "within_parcel": {
+        "axis": "y",
+        "cuts_m": [
+          550.0,
+          580.0
+        ],
+        "counts": {
+          "collect": 87,
+          "validate": 26,
+          "service": 42,
+          "buffer": 36
+        },
+        "row_index_hashes": {
+          "collect": "0f46f4640ddfa95d18a57359818ad1a268c2edc95a0581627b06f9580935ae29",
+          "validate": "5baeab9bacf28e6d98f2a31720fe1e1a6ccdb22408f3595e7ef45c71fdec5ecb",
+          "service": "16ccabb76f55191a84e7bcee9efe580890c856e09b6dde83d8c6b17d69ae0df4",
+          "buffer": "2831967a3bae9902def9ac63539635964073718c24e1d066e38b60706377c0e3"
+        }
+      }
+    },
+    {
+      "parcel": "parcel-0047",
+      "role": "midrise",
+      "kind": "parcel",
+      "total": 231,
+      "usable": 231,
+      "sampled_restore_nmse_max": 6.621126875360289e-16,
+      "within_parcel": {
+        "axis": "y",
+        "cuts_m": [
+          670.0,
+          700.0
+        ],
+        "counts": {
+          "collect": 77,
+          "validate": 50,
+          "service": 55,
+          "buffer": 49
+        },
+        "row_index_hashes": {
+          "collect": "76dd8732a64b417735b28d80c6962a190e0fcdb07cf032917f776d4e3775c160",
+          "validate": "5ea2ba28b5944192603076677f38d9316a5149149dbec3fc52e9f3dc5c55f6c3",
+          "service": "4bcdde5dd2f10cf212b597eac6bccf6cad8ea29ec72b60f9c733434a8a45074d",
+          "buffer": "7f1c3e9e97ec0b60eceee62eab1bdd3a0043537327b089b0ee84308d096293bb"
+        }
+      }
+    },
+    {
+      "parcel": "parcel-0048",
+      "role": "midrise",
+      "kind": "parcel",
+      "total": 217,
+      "usable": 217,
+      "sampled_restore_nmse_max": 6.708321748039347e-16,
+      "within_parcel": {
+        "axis": "x",
+        "cuts_m": [
+          900.0,
+          930.0
+        ],
+        "counts": {
+          "collect": 88,
+          "validate": 45,
+          "service": 49,
+          "buffer": 35
+        },
+        "row_index_hashes": {
+          "collect": "8fd4a9d51ce0a60b0bdcaf15aa3213ed0206a81b3be290b3c680388a73146c40",
+          "validate": "6372a150eebd3985cab4d0d0d441ab8f3d1f31bb7bae37de88fc836ccec76776",
+          "service": "13dbc2f72399acfd06d6281671155f0aa19c2aaa292f51ec7bc8a5184ccf9790",
+          "buffer": "258f839af297d6f6b1b7311caf720e16816876ff2ba33fe77b08b8c39b976660"
+        }
+      }
+    },
+    {
+      "parcel": "parcel-0049",
+      "role": "towers",
+      "kind": "parcel",
+      "total": 283,
+      "usable": 283,
+      "sampled_restore_nmse_max": 7.082008945404597e-16,
+      "within_parcel": {
+        "axis": "x",
+        "cuts_m": [
+          410.0,
+          450.0
+        ],
+        "counts": {
+          "collect": 138,
+          "validate": 48,
+          "service": 60,
+          "buffer": 37
+        },
+        "row_index_hashes": {
+          "collect": "53dc12830ce7fed0f1fa6e8b83b34df52dc15b4a2c186ed6cd23114b7f74371a",
+          "validate": "be8ddc7407212d31b9dec24acd81450a2490fcf606089e6f94b74a595a233fac",
+          "service": "cb79bb68e1bb5b712cb79411e76dbe9fdd22387e149156e4af246323a9dfc970",
+          "buffer": "b78d70ebfea6a057436610ca06f9b65445f22932f7a73221ae17ed04d63afae3"
+        }
+      }
+    },
+    {
+      "parcel": "parcel-0050",
+      "role": "towers",
+      "kind": "parcel",
+      "total": 369,
+      "usable": 369,
+      "sampled_restore_nmse_max": 5.838602721840315e-16,
+      "within_parcel": {
+        "axis": "x",
+        "cuts_m": [
+          415.0,
+          450.0
+        ],
+        "counts": {
+          "collect": 138,
+          "validate": 95,
+          "service": 82,
+          "buffer": 54
+        },
+        "row_index_hashes": {
+          "collect": "bbda830b0d36fb6ef392cfa11beaeaf0da76eb9b6744a108485625a17e220a41",
+          "validate": "24efdfc7fa83c08fcf6fcbb75790439cca0002202782dcf2f48d92473985caa7",
+          "service": "d494e147581c757d0563eac1d47665ae54e887293a7a81d38a8fa9d00d60a2cd",
+          "buffer": "231d1e319784afcd33748672b2661065463967f901ea11749c23cdb41bb6a789"
+        }
+      }
+    },
+    {
+      "parcel": "parcel-0051",
+      "role": "towers",
+      "kind": "parcel",
+      "total": 394,
+      "usable": 394,
+      "sampled_restore_nmse_max": 7.12015944673714e-16,
+      "within_parcel": {
+        "axis": "y",
+        "cuts_m": [
+          895.0,
+          945.0
+        ],
+        "counts": {
+          "collect": 173,
+          "validate": 74,
+          "service": 106,
+          "buffer": 41
+        },
+        "row_index_hashes": {
+          "collect": "c50070ee0c3f761c2a8f4425ab173d9a653e33d1b072dbbd739ea21964df66a4",
+          "validate": "6fe96a5cd43fd5702476714256cd9a70c45e65a84933e35d81bc373a59d4dccc",
+          "service": "2414a39a3c8c500acd026c2dcbab1db1261a27f83e58d682eb1ffbe98baafe59",
+          "buffer": "a211ef0322ff863d30aa454d4dc5f6433107fff161bf019d521a0d4fa2dde94e"
+        }
+      }
+    },
+    {
+      "parcel": "parcel-0052",
+      "role": "towers",
+      "kind": "parcel",
+      "total": 537,
+      "usable": 537,
+      "sampled_restore_nmse_max": 7.076900355799357e-16,
+      "within_parcel": {
+        "axis": "y",
+        "cuts_m": [
+          895.0,
+          945.0
+        ],
+        "counts": {
+          "collect": 270,
+          "validate": 69,
+          "service": 149,
+          "buffer": 49
+        },
+        "row_index_hashes": {
+          "collect": "b91d99a942167bd86ba2e102d57e52f7ddfef8993b737955e6298f896ffdbc38",
+          "validate": "b7e0c890748fccd0576820f090ee9baa50d4b0363255b7d7d55b36981324b6a3",
+          "service": "9733afc1e962a4afa88b473c9ab50261b06d0bfc164093249f6a7b88a031b790",
+          "buffer": "50ebf15e4cfed68cc56ca5f2a976a3f28f3fd17690c5013dc3d2cac04391b108"
+        }
+      }
+    },
+    {
+      "parcel": "parcel-0053",
+      "role": "towers",
+      "kind": "parcel",
+      "total": 377,
+      "usable": 377,
+      "sampled_restore_nmse_max": 5.480991782284973e-16,
+      "within_parcel": {
+        "axis": "y",
+        "cuts_m": [
+          895.0,
+          945.0
+        ],
+        "counts": {
+          "collect": 166,
+          "validate": 71,
+          "service": 101,
+          "buffer": 39
+        },
+        "row_index_hashes": {
+          "collect": "82adbfc81b85a8955f233e1a5829f959d36cc8b811dc50ceae7e5316373f446d",
+          "validate": "f18f32621a054093178710a1d2b8a0c4460b21e6b61a64267bc13bc6d9178d17",
+          "service": "87e5bd4b63c2a1c7df62f8b31aca87fb45b4a02ae7b78f8a834b03cb066f6948",
+          "buffer": "b0e781de1b1f747e8043d1dd935f4d8e3fbe8100ff3b9a5c97ed02213e8f40bc"
+        }
+      }
+    },
+    {
+      "parcel": "parcel-0054",
+      "role": "midrise",
+      "kind": "parcel",
+      "total": 309,
+      "usable": 309,
+      "sampled_restore_nmse_max": 7.285038148557979e-16,
+      "within_parcel": {
+        "axis": "x",
+        "cuts_m": [
+          295.0,
+          330.0
+        ],
+        "counts": {
+          "collect": 140,
+          "validate": 64,
+          "service": 64,
+          "buffer": 41
+        },
+        "row_index_hashes": {
+          "collect": "d1fe952039164541457184b4e36c3dec3e7f7f315103374d440fb84ce4728965",
+          "validate": "223e1363e370a2aa5c5b03c19bb404acca37ad4c444078c73e4b15c23b25d8b5",
+          "service": "c0f399bfee899203cf05d0f1694baee2de6d53e43f342f6a00e6642db7d20e49",
+          "buffer": "bdf567e1203372764fa1c43f99cd1af86a76c81c8844bbd6717de27c8667d6b0"
+        }
+      }
+    },
+    {
+      "parcel": "parcel-0055",
+      "role": "midrise",
+      "kind": "parcel",
+      "total": 314,
+      "usable": 314,
+      "sampled_restore_nmse_max": 7.16222823899315e-16,
+      "within_parcel": {
+        "axis": "x",
+        "cuts_m": [
+          250.0,
+          285.0
+        ],
+        "counts": {
+          "collect": 93,
+          "validate": 108,
+          "service": 68,
+          "buffer": 45
+        },
+        "row_index_hashes": {
+          "collect": "25b9770fda36f1393daeb3f7f0b3cfa30823116220c5345c14a1807cff3b1376",
+          "validate": "9739ae65d0d0cfccd8166c2cf1eb46c5232e9b23fb9bbb86cd8a7baceb752515",
+          "service": "eb17e48b1f70f08da54e01adfb6dca6417e0a7c765132c81eb2b5bc4b033d17a",
+          "buffer": "0c465921dd5a9af71722e773fdffd5d05dd47daf48e243f762a3a6e131331011"
+        }
+      }
+    },
+    {
+      "parcel": "parcel-0056",
+      "role": "midrise",
+      "kind": "parcel",
+      "total": 415,
+      "usable": 415,
+      "sampled_restore_nmse_max": 6.896589309462963e-16,
+      "within_parcel": {
+        "axis": "x",
+        "cuts_m": [
+          85.0,
+          125.0
+        ],
+        "counts": {
+          "collect": 270,
+          "validate": 62,
+          "service": 52,
+          "buffer": 31
+        },
+        "row_index_hashes": {
+          "collect": "362a57c16df1109882fe608cec2706d77761a6661739cfec3cf45c6311c1fec0",
+          "validate": "0dbb23c2b45c0c1c7c26f1a65798fc78c68733148a0273c84d55f4d70682fbed",
+          "service": "fd4a563b004637e41d234e8de5805b659d5ccc3a49b0c86432e95598f4c615be",
+          "buffer": "9ea86b14ecbb68ab97a00035ca95440245007802de74e39729ff7f5c123c3775"
+        }
+      }
+    },
+    {
+      "parcel": "parcel-0057",
+      "role": "midrise",
+      "kind": "parcel",
+      "total": 309,
+      "usable": 309,
+      "sampled_restore_nmse_max": 6.344745878049526e-16,
+      "within_parcel": {
+        "axis": "x",
+        "cuts_m": [
+          110.0,
+          165.0
+        ],
+        "counts": {
+          "collect": 189,
+          "validate": 43,
+          "service": 49,
+          "buffer": 28
+        },
+        "row_index_hashes": {
+          "collect": "6e717259a4a9c5160ff46c44e936882c59f6b5d35426adadd86087a3a0d539e2",
+          "validate": "3c38c8928f21b79fb1e61fdc10bbb5ee048848df12c8cf3eac41b86a91b4a2e0",
+          "service": "7ea168102ece37e02cbfe4e8b1566ecb5cd3cf0f4d83755818cbfe23a1c13094",
+          "buffer": "63078b6392f6d3e35430bebc029d63f350587005025eb259c3e13b6d80ff22bd"
+        }
+      }
+    },
+    {
+      "parcel": "parcel-0058",
+      "role": "midrise",
+      "kind": "parcel",
+      "total": 212,
+      "usable": 212,
+      "sampled_restore_nmse_max": 6.929997042645757e-16,
+      "within_parcel": {
+        "axis": "x",
+        "cuts_m": [
+          895.0,
+          930.0
+        ],
+        "counts": {
+          "collect": 93,
+          "validate": 44,
+          "service": 45,
+          "buffer": 30
+        },
+        "row_index_hashes": {
+          "collect": "df3baf7c03b57b9df3fa3f160e11cf3870e9e0bf38783f0667c7dc1f4fd45d11",
+          "validate": "cf0cfd2bf044535e7e2e91410fe3371d5ec2fe6f692396fd270d8558ba15f0bd",
+          "service": "eb55cd9487686414eefebcfb791394035c72ef97bd4357df3854c2d27a313186",
+          "buffer": "cba097969aac149df754341ab8e82a582cce0af8da884760c366afea976a1ff0"
+        }
+      }
+    },
+    {
+      "parcel": "parcel-0059",
+      "role": "midrise",
+      "kind": "parcel",
+      "total": 342,
+      "usable": 342,
+      "sampled_restore_nmse_max": 7.033968528733948e-16,
+      "within_parcel": {
+        "axis": "x",
+        "cuts_m": [
+          890.0,
+          930.0
+        ],
+        "counts": {
+          "collect": 179,
+          "validate": 49,
+          "service": 74,
+          "buffer": 40
+        },
+        "row_index_hashes": {
+          "collect": "0c399a13fe527126fdb5856f45b5262a815b2d6773098f6ee31e1941b2b35d59",
+          "validate": "75f75badf9a897041f54b1479628ea053de3654a09c793ada2a2407912b98950",
+          "service": "c2f12a4420456df0c93d5b890e08e41ef9ace92e7d8470837a806b149e19a214",
+          "buffer": "7368d575f7de6499e97f49954813d644035bb777dccfb5e1213eb871608e090b"
+        }
+      }
+    },
+    {
+      "parcel": "parcel-0060",
+      "role": "core",
+      "kind": "parcel",
+      "total": 1416,
+      "usable": 1416,
+      "sampled_restore_nmse_max": 6.721179686489904e-16,
+      "within_parcel": {
+        "axis": "x",
+        "cuts_m": [
+          565.0,
+          655.0
+        ],
+        "counts": {
+          "collect": 700,
+          "validate": 255,
+          "service": 399,
+          "buffer": 62
+        },
+        "row_index_hashes": {
+          "collect": "eff0b9851038facfb8c38f2cd7ed2b340da1247ef6ccc547aea7eba60357d8cd",
+          "validate": "41fe8b582c1baa7654b40bc10dc3985d65471618d40f600c7861ce5666419556",
+          "service": "7cba8a47c970fcbc5ab504136240f5f112762804408035b6dc806e68cdcda00f",
+          "buffer": "9beb659f01cae754521cb9144689d9333f3c073e7d79409c8beab588e778b2f8"
+        }
+      }
+    },
+    {
+      "parcel": "outside-parcels",
+      "role": "roads/parks/unassigned",
+      "kind": "outside",
+      "total": 13923,
+      "usable": 13923,
+      "sampled_restore_nmse_max": 6.696522615976942e-16
+    }
+  ]
+}

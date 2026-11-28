@@ -67,7 +67,7 @@ class ConvBN(nn.Sequential):
 
 
 class CRNetEncoder(nn.Module):
-    def __init__(self, reduction=4, channel=2, nt=32, nc=32):
+    def __init__(self, reduction=4, channel=2, nt=32, nc=32, *, code_dim=None):
         super().__init__()
         input_dim = channel * nt * nc
         self.encoder1 = nn.Sequential(OrderedDict([
@@ -83,7 +83,7 @@ class CRNetEncoder(nn.Module):
             ("conv1x1_bn", ConvBN(4, 2, 1)),
             ("relu2", nn.LeakyReLU(negative_slope=0.3, inplace=True)),
         ]))
-        self.fc = nn.Linear(input_dim, input_dim // reduction)
+        self.fc = nn.Linear(input_dim, input_dim // reduction if code_dim is None else code_dim)
 
     def forward(self, x):
         out = torch.cat((self.encoder1(x), self.encoder2(x)), dim=1)

@@ -1,6 +1,29 @@
-# UniversalNet：UniversalCSI基础encoder/decoder训练
+# UniversalNet CSI 压缩反馈
 
-按原UniversalCSI目录结构移植，只保留基础重建训练与整模型测试。不含adapter、教师码字、LoRA、微调管理器或地块实验框架。
+基础入口支持已有 PyTorch 张量实验，以及面向地块数据的 CsiNet+、CRNet、TransNet 成对训练和评估。
+
+## 地块清单训练
+
+清单用 UTF-8，每行写 `train,路径`、`val,路径` 或 `test,路径`，同一集合可列多个 CSI 文件。相对路径以清单所在目录为基准。每个 `csi.npy` 用对应 `ue.npz` 中的 `feedback_usable` 过滤占位，使用 `ue_indices` 核对采样行。默认输入是本项目的归一化、参考时延对齐的频域 `[N,2,32,64]` `float32`。数据目录下已有频率网格时，程序检查其中心化顺序和兼容性。
+
+在项目根目录用 Conda `lcm` 执行。以下是一次普通模式的 4 bit CPU 流程示例。
+
+```bash
+conda activate lcm
+python src/UniversalNet/main.py --data_manifest /path/to/splits.txt \
+  --architecture crnet --mode plain --quant_bits 4 --code_dim 128 \
+  --cpu --output_root exps --exp_name crnet-plain-4bit
+python src/UniversalNet/main.py --data_manifest /path/to/splits.txt \
+  --evaluate --pretrained exps/crnet-plain-4bit/checkpoints/best_nmse.pth \
+  --cpu --output_root exps --exp_name crnet-plain-4bit-test
+```
+
+- `--architecture` 支持 `csinet_plus`、`crnet`、`transnet`。`--mode eg` 对 CSI 分簇后逐簇压缩，`--code_dim` 在这个模式中表示每簇长度。[CsiNet+](https://arxiv.org/abs/1906.06007) · [CRNet](https://arxiv.org/abs/1910.14322) · [TransNet](https://doi.org/10.1109/LWC.2022.3149416) · [EG-CsiNet](https://arxiv.org/abs/2512.22840)
+- `--quant_bits` 支持浮点 `0` 和整数 `1–8`。三套新配置用 `tanh` 约束码字范围，整数档用均匀量化。验证和测试用整数符号反量化。CsiNet+ 和 CRNet 的重建末端适配有符号 CSI。
+- 训练读取 train 和 val 的 CSI 数组，按 val NMSE 保存最佳权重。评估读取 test 的 CSI 数组，模型从 checkpoint 配置构建。产物保存预处理标识、数据清单与有效行数，`metrics.json` 同时记录重建指标和适用的逻辑反馈位数。
+- 清单产物使用独立的预处理配置，现有 manager 仍使用原先的观测预处理及旧结构配置。CPU 合成数据验证在仓库根运行 `python -m unittest discover -s src/UniversalNet/tests -v`。
+
+## 既有张量入口
 
 ```text
 UniversalNet/
@@ -27,14 +50,14 @@ UniversalNet/
 
 来源为服务器UniversalCSI项目（审查时HEAD为`b200004`，工作区含未提交修改），保留原[MIT许可](LICENSE)；基础入口的精简范围见上文。旧项目及旧权重不改动。
 
-## 数据和使用
+### 张量格式和使用
 
 与原项目相同，输入是PyTorch保存的float Tensor：`[N,2,nt,nc]`，或可reshape的展平形式。**加载器不自动加噪、归一化、划分地块或量化码字**；这里只管最基础的encoder→decoder→输入重建。正式实验如何准备数据另外处理，不塞进这个模块。
 
 在仓库根或任意目录均可调用脚本；数据路径建议使用绝对路径。CPU示例：
 
 ```bash
-PYTHON=/nfs5/zxd/.envs/miniconda3/envs/torch/bin/python \
+PYTHON=/nfs5/zxd/.envs/miniconda3/envs/lcm/bin/python \
 train_path=/path/to/train.pt val_path=/path/to/val.pt test_path=/path/to/test.pt \
 output_root=/path/to/runs exp_name=basic-smoke cpu=1 \
 nt=32 nc=64 cr=16 encoder=transnet decoder=transnet \

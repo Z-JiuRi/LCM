@@ -24,7 +24,21 @@ CSI 几何与结果默认输出到仓库级 `data/csi/`（按需生成，目前�
 
 Python 统一使用 Conda `lcm`，不创建项目 `.venv` 或另装一套 Python 环境。前端构建仍使用 Node.js/npm。
 
-所有 `vipa-*` 服务器均挂载同一个 `/nfs5`。SSH 登录后，在共享项目目录 `/nfs5/zxd/Huawei/LCM` 中执行项目操作，服务器统一使用 Conda 环境 `/nfs5/zxd/.envs/miniconda3/envs/lcm`。对该项目目录的文件修改会经由共享挂载反映到其他 `vipa-*` 服务器。
+### 服务器连接与优先顺序
+
+本机 SSH 别名默认直连。执行 LCM 操作时优先使用 `vipa-137`，遇到登录或共享路径异常时依次切换到 `vipa-106`、`vipa-151`。这三台机器已确认挂载同一个 `/nfs5`，项目目录和 Conda 环境均可用，文件修改对其他挂载该共享目录的节点可见。
+
+以下为 2026-11-29 从当前工作机直连执行短命令的结果。对可登录的节点取 5 次新建 SSH 会话的耗时中位数。
+
+| 优先级 | SSH 别名 | 新建 SSH 中位耗时 | LCM 可用性 |
+| --- | --- | ---: | --- |
+| 1 | `vipa-137` | 307 ms | 首选 |
+| 2 | `vipa-106` | 395 ms | 第一备用 |
+| 3 | `vipa-151` | 406 ms | 第二备用 |
+| 暂不使用 | `vipa-210` | 316 ms | SSH 可登录，`/nfs5` 未挂载 |
+| 暂不使用 | `vipa-109` | — | 直连 5 秒超时 |
+
+登录后进入共享项目目录，并激活服务器上的 `lcm` 环境。
 
 ```sh
 cd /nfs5/zxd/Huawei/LCM
@@ -33,7 +47,9 @@ conda activate /nfs5/zxd/.envs/miniconda3/envs/lcm
 
 通过非交互式 SSH 运行 Python 时，可直接使用 `/nfs5/zxd/.envs/miniconda3/envs/lcm/bin/python`。
 
-本地从仓库根目录运行：
+### 本地命令
+
+从仓库根目录运行以下命令。
 
 ```sh
 conda activate lcm

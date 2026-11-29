@@ -1,4 +1,4 @@
-# LCMAgent · CSI 模型库的确定性生命周期管理
+# LCMAgent · CSI 模型库的生命周期管理
 
 当前模型库有 CsiNet+、CRNet、TransNet 三种骨干，各有 plain 和 EG 两种反馈方式，以及浮点和 1–8 bit 九个档位。每个训练产物各自包含配对的 UE encoder 和基站 decoder。六个浮点版本作为离线参照，其余 48 个量化版本可由规则筛选。
 

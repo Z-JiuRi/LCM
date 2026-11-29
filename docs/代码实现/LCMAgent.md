@@ -1,6 +1,6 @@
 # LCMAgent · 模型库的验证、切换与回退
 
-LCMAgent 管理已训练的 UE encoder 与基站 decoder。一个版本绑定整对权重、反馈配置和数据来源。同样长度的两个码字可能来自不同 encoder，因此验证候选时，UE 要对同一观测分别编码，基站也要分别解码。当前入口使用确定性规则。每个服务窗口抽取同一地块的一批 UE 位置，模拟共享配置的区域服务会话。[模型如何训练](UniversalNet.md) · [端到端回放](../../src/LCMAgent/env/replay.py)
+LCMAgent 管理已训练的 UE encoder 与基站 decoder。一个版本绑定整对权重、反馈配置和数据来源。同样长度的两个码字可能来自不同 encoder，因此验证候选时，UE 要对同一观测分别编码，基站也要分别解码。默认入口使用确定性规则，也可选择在线 LLM 或重放已记录的提议。每个服务窗口抽取同一地块的一批 UE 位置，模拟共享配置的区域服务会话。[模型如何训练](UniversalNet.md) · [端到端回放](../../src/LCMAgent/env/replay.py)
 
 ## 模块与调用顺序
 

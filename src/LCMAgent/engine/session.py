@@ -118,6 +118,7 @@ class Session:
         self.region = self.limits = self.open_window = None
         self.adaptive = adaptive
         self.history = deque(maxlen=8)
+        self.last_service_measurement = None
         self.tried = set()
         self.reconsider = False
         self.queue = []
@@ -230,6 +231,10 @@ class Session:
                 if not changed and not retry:
                     trigger = "sustained_quality_alarm"
                 self.bad_count = 0
+                history = list(self.history)
+                if self.last_service_measurement is not None:
+                    history.append(self.last_service_measurement)
+                    history.sort(key=lambda sample: sample.window)
                 context = SelectionContext(
                     self.index,
                     region,
@@ -239,7 +244,9 @@ class Session:
                     pair_cap,
                     1 if self.adaptive else self.rules.shortlist,
                     None if quota is None else quota - self.spent_probes,
-                    tuple(self.history),
+                    tuple(history),
+                    len(self.tried) + 1,
+                    self.rules.shortlist,
                 )
                 self.queue, hold_reason = self._shortlist(feasible, context)
                 if self.adaptive and hold_reason:
@@ -314,22 +321,24 @@ class Session:
             self.previous = None
             self.queue.clear()
             self.resume_at = self.index + self.rules.cooldown
-        self.history.append(
-            Observation(
-                window.index,
-                window.region,
-                window.active,
-                window.peer,
-                window.purpose,
-                decision,
-                evidence.users if evidence else 0,
-                evidence.low if usable else None,
-                evidence.high if usable else None,
-                spatial_blocks,
-                service_quality,
-                service_bits,
-                shadow_bits,
-            )
+        measurement = Observation(
+            window.index,
+            window.region,
+            window.active,
+            window.peer,
+            window.purpose,
+            decision,
+            evidence.users if evidence else 0,
+            evidence.low if usable else None,
+            evidence.high if usable else None,
+            spatial_blocks,
+            service_quality if service_quality is not None and isfinite(service_quality) else None,
+            service_bits,
+            shadow_bits,
         )
+        if window.peer is not None:
+            self.history.append(measurement)
+        elif measurement.service_quality is not None:
+            self.last_service_measurement = measurement
         self.open_window = None
         return decision

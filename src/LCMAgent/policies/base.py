@@ -54,6 +54,8 @@ class SelectionContext:
     limit: int
     remaining_probes: int | None = None
     history: tuple[Observation, ...] = ()
+    attempt: int = 1
+    attempt_limit: int = 2
 
 
 class CandidatePolicy(Protocol):

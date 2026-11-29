@@ -47,7 +47,7 @@ python -m unittest discover -s src/LCMAgent/tests -t .
 
 ## 使用 LLM 选择下一次探测
 
-在本机 `src/LCMAgent/.env` 设置 `base_url`、`api_key` 和 `model`。文件采用 UTF-8 的 `key=value` 格式，支持单引号、双引号和整行注释。可选的 `timeout_seconds` 默认 60 秒。服务需支持 Chat Completions、Bearer 认证和 JSON 对象回复。只有域名时自动使用 `/v1/chat/completions`。可通过 `--env-file` 指定其他位置。
+在本机 `src/LCMAgent/.env` 设置 `base_url`、`api_key` 和 `model`。文件采用 UTF-8 的 `key=value` 格式，支持单引号、双引号和整行注释。可选的 `timeout_seconds` 默认 60 秒；`temperature` 可取 0–2，省略时沿用服务端设置。服务需支持 Chat Completions 和 Bearer 认证。`response_format` 默认取 `json_object`，可改为 `text` 或 `none`；`none` 会省略该请求字段。三种模式均解析 JSON 候选名单。只有域名时自动使用 `/v1/chat/completions`。可通过 `--env-file` 指定其他位置。
 
 ```bash
 BANK=src/UniversalNet/exps/base54-e500-b32-c256-s42-ff256-wu5-lr2e-4-min1e-5-wd0.01
@@ -58,4 +58,4 @@ python -m src.LCMAgent bank-replay --bank "$BANK" --scenario "$SCENE" \
   --policy llm-replay --policy-trace exps/proposals.jsonl --output exps/offline.json
 ```
 
-`llm-live` 发送可行候选与最近 8 个已结算窗口的公开摘要，每次返回一个候选或保持。验证拒绝或证据不足后，在本轮剩余额度内询问另一个候选；配对预算包含上线复核的预留额度。统计区间仍按整轮上限校正。超时、请求错误、无效输出和离线记录未命中分别记入 `policy_calls`。在线记录保存公开输入、规范化提议、耗时及服务返回的 token 数；离线使用同一模型库与场景，按请求内容匹配，不需要凭据。输出和在线记录均使用新文件名。省略在线 `--policy-trace` 时默认写入 `<输出文件名>.llm.jsonl`。`--policy rule-adaptive` 以相同逐次探测机会运行规则策略；默认 `rule` 保持原有一次生成短名单的行为。
+`llm-live` 发送可行候选与最近 8 个已结算配对窗口和最近一次普通服务监测的公开摘要，每次返回一个候选或保持。验证拒绝或证据不足后，在本轮剩余额度内询问另一个候选；配对预算包含上线复核的预留额度。统计区间仍按整轮上限校正。超时、请求错误、无效输出和离线记录未命中分别记入 `policy_calls`。终端和结果中的 `policy_status_counts` 区分有效提议、主动保持与各类故障；模型多给的解释或动作字段均不会执行。在线记录保存公开输入、规范化提议、耗时和服务返回的模型名与 token 数；离线使用同一模型库与场景，按请求内容匹配，不需要凭据。输出和在线记录均使用新文件名。省略在线 `--policy-trace` 时默认写入 `<输出文件名>.llm.jsonl`。`--policy rule-adaptive` 以相同逐次探测机会运行规则策略；默认 `rule` 保持原有一次生成短名单的行为。

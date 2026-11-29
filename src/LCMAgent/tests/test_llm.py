@@ -19,7 +19,7 @@ from ..policies.transcript import LLMPolicy
 
 
 @contextmanager
-def endpoint():
+def endpoint(reply=None):
     received = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -31,7 +31,10 @@ def endpoint():
                     json.loads(self.rfile.read(int(self.headers['Content-Length']))),
                 )
             )
-            content = json.dumps({'candidates': ['a']})
+            public = json.loads(received[-1][2]['messages'][1]['content'])
+            content = json.dumps({'candidates': [public['candidates'][0]['name']]})
+            if reply is not None:
+                content = reply(public)
             response = json.dumps({'choices': [{'message': {'content': content}}]}).encode()
             self.send_response(200)
             self.end_headers()
@@ -76,6 +79,67 @@ class LLMTests(unittest.TestCase):
         trace.seek(0)
         with self.assertRaisesRegex(ValueError, 'incompatible'):
             LLMPolicy(trace, bank, {'seed': 5})
+
+    def test_response_compatibility_and_failure_replay(self):
+        bank = SimpleNamespace(profiles={})
+        ctx = SelectionContext(1, 'p', 'region_entry', 'safe', 1000, 2000, 1, 2)
+        cards = (Candidate('a', 'crnet', 'plain', 2, 20, -5),)
+        for reply, expected in [
+            ('```json\n{"candidates":["a"],"activate":"other"}\n```', 'ok'),
+            ('{"candidates":[]}', 'policy_hold'),
+            (None, 'invalid_proposal'),
+            ('{"candidates":["outside"]}', 'invalid_proposal'),
+        ]:
+            with self.subTest(reply=reply), endpoint(lambda public: reply) as (port, requests):
+                config = Config(
+                    f'http://127.0.0.1:{port}', 'm', 'test-token', response_format='none'
+                )
+                trace = io.StringIO()
+                live = LLMPolicy(trace, bank, {}, config=config)
+
+                def check(policy):
+                    if expected == 'invalid_proposal':
+                        with self.assertRaisesRegex(PolicyUnavailable, expected):
+                            policy.shortlist(ctx, cards)
+                    else:
+                        names = policy.shortlist(ctx, cards)
+                        self.assertEqual(names, ('a',) if expected == 'ok' else ())
+                    self.assertEqual(policy.calls[-1]['status'], expected)
+
+                check(live)
+                self.assertNotIn('response_format', requests[0][2])
+                payload = json.loads(requests[0][2]['messages'][1]['content'])
+                self.assertEqual(payload['context']['available_validation_attempts'], 1)
+                trace.seek(0)
+                check(LLMPolicy(trace, bank, {}))
+
+    def test_no_calls_and_wall_clock_timeout(self):
+        bank = SimpleNamespace(profiles={})
+        ctx = SelectionContext(1, 'p', 'region_entry', 'safe', 1000, 2000, 1)
+        cards = (Candidate('a', 'crnet', 'plain', 2, 20, -5),)
+        stream = io.StringIO()
+        live = LLMPolicy(
+            stream, bank, {}, config=Config('https://unused', 'm', 'fake', timeout=0.05)
+        )
+        self.assertFalse(LLMPolicy(io.StringIO(stream.getvalue()), bank, {}).calls)
+        release = threading.Event()
+
+        def late(*args):
+            release.wait(3)
+            return dict(status='ok', candidates=['a'])
+
+        with patch('src.LCMAgent.policies.transcript.call_model', side_effect=late) as http:
+            try:
+                for window in (1, 2):
+                    with self.assertRaisesRegex(PolicyUnavailable, 'policy_timeout'):
+                        live.shortlist(replace(ctx, window=window), cards)
+                self.assertEqual(http.call_count, 1)
+            finally:
+                release.set()
+                live.worker.join(2)
+        stream.seek(0)
+        with self.assertRaisesRegex(PolicyUnavailable, 'policy_timeout'):
+            LLMPolicy(stream, bank, {}).shortlist(ctx, cards)
 
     def test_followup_only_after_settlement_and_without_replacement(self):
         profiles = {

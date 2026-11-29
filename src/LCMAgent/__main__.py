@@ -1,15 +1,17 @@
 """从仓库根通过 python -m src.LCMAgent 调用。"""
 
 import argparse
+import hashlib
 import json
 import sys
+from collections import Counter
 from pathlib import Path
 
 import torch
 
 from .bank.registry import Bank
 from .env.replay import replay
-from .policies.llm import DEFAULT_ENV, Config
+from .policies.llm import DEFAULT_ENV, PROMPT, Config, fingerprint
 from .policies.transcript import LLMPolicy
 
 
@@ -68,6 +70,7 @@ def run(args):
     base = args.scenario.resolve().parent
     if args.env_file and args.policy != "llm-live":
         raise ValueError("--env-file applies only to llm-live")
+    summary = {}
     if args.policy.startswith("llm-"):
         live = args.policy == "llm-live"
         trace = args.policy_trace
@@ -85,6 +88,16 @@ def run(args):
             result = replay(bank, base, policy=policy, adaptive=True, **scenario)
             result["settings"].update(policy=args.policy, model=policy.model)
             result["policy_calls"] = policy.calls
+            summary["policy_status_counts"] = dict(Counter(c["status"] for c in policy.calls))
+            summary["extra_reply_fields_count"] = sum(
+                c.get("extra_reply_fields", False) for c in policy.calls
+            )
+            result.update(summary)
+        with trace.open("rb") as recorded:
+            result["settings"].update(
+                trace_sha256=hashlib.file_digest(recorded, "sha256").hexdigest(),
+                prompt_sha256=fingerprint(PROMPT),
+            )
     else:
         if args.policy_trace is not None:
             raise ValueError("--policy-trace applies only to LLM policies")
@@ -101,6 +114,7 @@ def run(args):
                 output=str(args.output),
                 windows=len(result['events']),
                 final_active=result['final_active'],
+                **summary,
             ),
             ensure_ascii=False,
         )

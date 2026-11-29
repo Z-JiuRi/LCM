@@ -39,6 +39,8 @@ class Config:
     model: str
     key: str = field(repr=False)
     timeout: float = 60
+    temperature: float | None = None
+    response_format: str = "json_object"
 
     @classmethod
     def read(cls, path):
@@ -79,7 +81,18 @@ class Config:
             raise ValueError('invalid timeout_seconds') from None
         if not math.isfinite(timeout) or timeout <= 0:
             raise ValueError('invalid timeout_seconds')
-        return cls(base, values['model'], values['api_key'], timeout)
+        temperature = None
+        if 'temperature' in values:
+            try:
+                temperature = float(values['temperature'])
+            except ValueError:
+                raise ValueError('invalid temperature') from None
+            if not 0 <= temperature <= 2:
+                raise ValueError('temperature must be between 0 and 2')
+        response_format = values.get("response_format", "json_object")
+        if response_format not in ("json_object", "text", "none"):
+            raise ValueError("response_format must be json_object, text or none")
+        return cls(base, values['model'], values['api_key'], timeout, temperature, response_format)
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -88,7 +101,7 @@ class NoRedirect(HTTPRedirectHandler):
 
 
 def validate_names(obj, request):
-    if type(obj) is not dict or set(obj) != {'candidates'}:
+    if type(obj) is not dict or 'candidates' not in obj:
         raise ValueError('invalid proposal')
     names = obj['candidates']
     allowed = {c['name'] for c in request['candidates']}
@@ -109,8 +122,11 @@ def call_model(config, public):
             dict(role='system', content=PROMPT),
             dict(role='user', content=canonical(public)),
         ],
-        response_format={'type': 'json_object'},
     )
+    if config.response_format != 'none':
+        body['response_format'] = {'type': config.response_format}
+    if config.temperature is not None:
+        body['temperature'] = config.temperature
     req = Request(
         config.endpoint,
         data=canonical(body).encode(),
@@ -128,9 +144,8 @@ def call_model(config, public):
         if len(raw) > 1024 * 1024:
             raise ValueError('response too large')
         result = json.loads(raw)
-        message = result['choices'][0]['message']['content']
-        names = validate_names(json.loads(message), public)
-        outcome.update(status='ok', candidates=names)
+        if not isinstance(result, dict):
+            raise ValueError('invalid response')
         usage = result.get('usage')
         if isinstance(usage, dict):
             outcome['usage'] = {
@@ -138,8 +153,31 @@ def call_model(config, public):
                 for k in ('prompt_tokens', 'completion_tokens', 'total_tokens')
                 if type(usage.get(k)) is int and usage[k] >= 0
             }
+        choice = result['choices'][0]
+        if not isinstance(choice, dict) or choice.get('finish_reason') not in (None, 'stop'):
+            raise ValueError('incomplete proposal')
+        message = choice['message']['content']
+        if not isinstance(message, str):
+            raise ValueError('invalid message content')
+        lines = message.strip().splitlines()
+        if (
+            len(lines) >= 3
+            and lines[0].strip() in ('```json', '```')
+            and lines[-1].strip() == '```'
+        ):
+            message = '\n'.join(lines[1:-1])
+        proposal = json.loads(message)
+        names = validate_names(proposal, public)
+        if set(proposal) - {'candidates', 'rationale'}:
+            outcome['extra_reply_fields'] = True
+        served = result.get('model')
+        if isinstance(served, str) and len(served) <= 200 and config.key not in served:
+            outcome['served_model'] = served
+        outcome.update(status='ok', candidates=names)
     except HTTPError as exc:
         outcome['http_status'] = exc.code
+        if exc.code in (408, 504):
+            outcome['status'] = 'policy_timeout'
         exc.close()
     except (TimeoutError, URLError) as exc:
         if isinstance(exc, TimeoutError) or isinstance(

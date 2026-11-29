@@ -261,6 +261,7 @@ def replay(
     pilot_noise=0.1,
     rules=None,
     policy=None,
+    adaptive=False,
 ):
     if type(window_size) is not int or window_size <= 0 or not segments:
         raise ValueError("provide a positive window_size and at least one segment")
@@ -277,6 +278,7 @@ def replay(
         bank.profiles.keys() if supported is None else supported,
         rules,
         policy=policy,
+        adaptive=adaptive,
     )
     card = bank.profiles[fallback]
     if (card.config.nt, card.config.nc) != (NT, NC):
@@ -331,7 +333,13 @@ def replay(
             event["evidence_issue"] = "too_few_users"
         elif evidence and event["spatial_blocks"] < rules.min_blocks:
             event["evidence_issue"] = "too_few_spatial_blocks"
-        decision = session.finish(evidence)
+        decision = session.finish(
+            evidence,
+            spatial_blocks=event.get("spatial_blocks"),
+            service_quality=event.get("service_quality"),
+            service_bits=event["service_bits"],
+            shadow_bits=event["shadow_bits"],
+        )
         event.update(
             decision=decision,
             next_active=session.active,

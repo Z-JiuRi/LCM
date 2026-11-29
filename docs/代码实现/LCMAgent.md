@@ -47,4 +47,4 @@ python -m unittest discover -s src/LCMAgent/tests -t .
 
 读输出时，先在 `events` 里找 `trigger` 和 `purpose`，确认触发原因及窗口用途。再比较 `active`、`peer`、`decision` 和 `next_active`；`prepare` 表示已提议，实际激活要看下一窗口。用 `gain_low/gain_high`、`paired_users` 和 `spatial_blocks` 复核切换依据。`private_scores[].nmse_linear` 是该窗口在役模型的离线线性误差比，换为 dB 时取 $10\log_{10}$。顶层另存 `profile_versions`、`settings`、`final_active` 和仍待确认的 `pending`。[已核验的窗口记录与结果](../../src/LCMAgent/TEST_RESULTS.md)
 
-接入 LLM 时，可在 `policies/` 实现同一个 `shortlist` 接口，通过 Python 的 `replay(..., policy=adapter)` 注入。CLI 使用内置规则。执行层会检查返回数量、重复项与模型可行性；适配器需自行设置调用超时并抛出 `TimeoutError`，执行层收到后保持在役服务。这样可以用同一套窗口、测量、预算和上线门槛比较候选选择策略。当前回放覆盖静态位置和进程内握手；单 UE 连续移动、真实控制面和在线 LoRA 训练需要另外实现。[策略边界测试](../../src/LCMAgent/tests/test_policy.py)
+CLI 支持默认规则、逐次选择的规则对照、在线 LLM 和离线提议回放。逐次模式让策略在首次验证失败后读取已结算的区间与成本，再决定是否使用剩余探测机会。系统在调用前按位数筛选，收到提议后复核身份与额度，模型激活仍须经过配对验证、ACK 和上线后复核。运行命令和本地配置见[管理器使用说明](../../src/LCMAgent/README.md#使用-llm-选择下一次探测)。[在线适配器](../../src/LCMAgent/policies/llm.py) · [记录与重放](../../src/LCMAgent/policies/transcript.py)

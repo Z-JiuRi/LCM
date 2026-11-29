@@ -15,6 +15,35 @@ class Candidate:
 
 
 @dataclass(frozen=True)
+class Observation:
+    """已结算窗口的公开摘要，不持有回放器或原始 CSI 的引用。"""
+
+    window: int
+    region: str
+    active: str | None
+    peer: str | None
+    purpose: str
+    decision: str
+    users: int
+    gain_low: float | None
+    gain_high: float | None
+    spatial_blocks: int | None
+    service_quality: float | None
+    service_bits: int
+    shadow_bits: int
+
+
+class PolicyUnavailable(Exception):
+    """适配器以固定原因码通知会话保持当前服务。"""
+
+    def __init__(self, reason):
+        if reason not in {"policy_error", "invalid_proposal", "trace_miss", "policy_timeout"}:
+            raise ValueError("unknown policy failure")
+        super().__init__(reason)
+        self.reason = reason
+
+
+@dataclass(frozen=True)
 class SelectionContext:
     window: int
     region: str
@@ -23,6 +52,8 @@ class SelectionContext:
     cap_bits: int
     pair_cap_bits: int
     limit: int
+    remaining_probes: int | None = None
+    history: tuple[Observation, ...] = ()
 
 
 class CandidatePolicy(Protocol):

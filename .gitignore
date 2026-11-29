@@ -38,3 +38,6 @@ src/data/csi_smoke/parcels/parcel-0008/csi.npy
 src/data/csi_smoke/parcels/parcel-0008/ue.npz
 src/data/csi_smoke/parcels/parcel-0009/csi.npy
 src/data/csi_smoke/parcels/parcel-0009/ue.npz
+
+# 本地模型服务凭据
+/src/LCMAgent/.env

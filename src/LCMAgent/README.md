@@ -44,3 +44,18 @@ python -m unittest discover -s src/LCMAgent/tests -t .
 ```
 
 回放中每个服务窗口使用同地块内一批互不重复的 UE 位置，模拟共享本地配置的一组 UE。它可以检验地块变化、配对测量、预算收紧和回退。单个 UE 的连续移动轨迹、绝对路径损耗、模型下载、无线控制面重传和上行误码均需其他数据或协议模型。当前握手在进程内模拟。正式比较应先在开发地块固定阈值，再在独立地块用相同窗口、噪声和预算对照固定安全档、仅按预算选模、完整规则，分别统计效用、私有 NMSE、开销、切换和错误回退。
+
+## 使用 LLM 选择下一次探测
+
+在本机 `src/LCMAgent/.env` 设置 `base_url`、`api_key` 和 `model`。文件采用 UTF-8 的 `key=value` 格式，支持单引号、双引号和整行注释。可选的 `timeout_seconds` 默认 60 秒。服务需支持 Chat Completions、Bearer 认证和 JSON 对象回复。只有域名时自动使用 `/v1/chat/completions`。可通过 `--env-file` 指定其他位置。
+
+```bash
+BANK=src/UniversalNet/exps/base54-e500-b32-c256-s42-ff256-wu5-lr2e-4-min1e-5-wd0.01
+SCENE=src/LCMAgent/configs/bank-replay.json
+python -m src.LCMAgent bank-replay --bank "$BANK" --scenario "$SCENE" \
+  --policy llm-live --policy-trace exps/proposals.jsonl --output exps/live.json
+python -m src.LCMAgent bank-replay --bank "$BANK" --scenario "$SCENE" \
+  --policy llm-replay --policy-trace exps/proposals.jsonl --output exps/offline.json
+```
+
+`llm-live` 发送可行候选与最近 8 个已结算窗口的公开摘要，每次返回一个候选或保持。验证拒绝或证据不足后，在本轮剩余额度内询问另一个候选；配对预算包含上线复核的预留额度。统计区间仍按整轮上限校正。超时、请求错误、无效输出和离线记录未命中分别记入 `policy_calls`。在线记录保存公开输入、规范化提议、耗时及服务返回的 token 数；离线使用同一模型库与场景，按请求内容匹配，不需要凭据。输出和在线记录均使用新文件名。省略在线 `--policy-trace` 时默认写入 `<输出文件名>.llm.jsonl`。`--policy rule-adaptive` 以相同逐次探测机会运行规则策略；默认 `rule` 保持原有一次生成短名单的行为。

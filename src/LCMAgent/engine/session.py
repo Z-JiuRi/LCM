@@ -1,9 +1,16 @@
 """同一会话每窗口一个动作。控制器只接触模型卡、预算、ACK 和配对效用区间。"""
 
+from collections import deque
 from dataclasses import dataclass
 from math import isfinite
 
-from ..policies.base import Candidate, CandidatePolicy, SelectionContext
+from ..policies.base import (
+    Candidate,
+    CandidatePolicy,
+    Observation,
+    PolicyUnavailable,
+    SelectionContext,
+)
 from ..policies.rule import RulePolicy
 
 
@@ -83,7 +90,14 @@ class Session:
     """一个区域服务会话。安全档预装且已协商；所有变更只在报告窗口边界生效。"""
 
     def __init__(
-        self, profiles, fallback, supported, rules=Rules(), *, policy: CandidatePolicy | None = None
+        self,
+        profiles,
+        fallback,
+        supported,
+        rules=Rules(),
+        *,
+        policy: CandidatePolicy | None = None,
+        adaptive=False,
     ):
         supported = frozenset(supported)
         if fallback not in supported or not supported <= profiles.keys():
@@ -102,6 +116,10 @@ class Session:
         self.policy = RulePolicy() if policy is None else policy
         self.active = self.previous = self.pending = None
         self.region = self.limits = self.open_window = None
+        self.adaptive = adaptive
+        self.history = deque(maxlen=8)
+        self.tried = set()
+        self.reconsider = False
         self.queue = []
         self.spent_probes = 0
         self.failed_pairs = set()
@@ -115,7 +133,7 @@ class Session:
     def _shortlist(self, feasible, context):
         remaining = context.pair_cap_bits - self.profiles[self.active].max_bits
         candidates = []
-        for name in sorted(feasible - {self.active}):
+        for name in sorted(feasible - {self.active} - self.tried):
             card = self.profiles[name]
             if card.max_bits <= remaining and (self.active, name) not in self.failed_pairs:
                 candidates.append(
@@ -134,6 +152,8 @@ class Session:
             proposal = self.policy.shortlist(context, tuple(candidates))
         except TimeoutError:
             return [], "policy_timeout"
+        except PolicyUnavailable as exc:
+            return [], exc.reason
         allowed = {c.name for c in candidates}
         if (
             not isinstance(proposal, tuple)
@@ -165,6 +185,8 @@ class Session:
         reason = "hold"
         if changed:
             self.failed_pairs.clear()
+            self.tried.clear()
+            self.reconsider = False
             self.bad_count = int(link_bad)
             self.queue.clear()
             self.pending = None
@@ -191,23 +213,43 @@ class Session:
         if self.previous is not None:
             peer, purpose = self.previous, "postcheck"
         elif self.active is not None and self.index >= self.resume_at:
-            refresh = changed or (self.bad_count >= self.rules.bad_windows and not self.queue)
+            retry = self.reconsider
+            self.reconsider = False
+            refresh = (
+                changed or retry or (self.bad_count >= self.rules.bad_windows and not self.queue)
+            )
             quota = self.rules.probe_windows
             if (refresh or self.queue) and quota is not None and self.spent_probes + 2 > quota:
                 self.queue.clear()
                 reason = "probe_budget_reserved_for_postcheck"
             elif refresh:
-                if not changed:
+                if retry:
+                    trigger = "probe_followup"
+                else:
+                    self.tried.clear()
+                if not changed and not retry:
                     trigger = "sustained_quality_alarm"
                 self.bad_count = 0
                 context = SelectionContext(
-                    self.index, region, trigger, self.active, cap, pair_cap, self.rules.shortlist
+                    self.index,
+                    region,
+                    trigger,
+                    self.active,
+                    cap,
+                    pair_cap,
+                    1 if self.adaptive else self.rules.shortlist,
+                    None if quota is None else quota - self.spent_probes,
+                    tuple(self.history),
                 )
                 self.queue, hold_reason = self._shortlist(feasible, context)
+                if self.adaptive and hold_reason:
+                    self.resume_at = self.index + self.rules.cooldown
                 if hold_reason and (reason == "hold" or hold_reason != "no_probe_candidate"):
                     reason = hold_reason
             if self.queue:
                 peer, purpose = self.queue.pop(0), "validate"
+                if self.adaptive:
+                    self.tried.add(peer)
         if peer is not None:
             self.spent_probes += 1
         self.open_window = Window(
@@ -215,7 +257,15 @@ class Session:
         )
         return self.open_window
 
-    def finish(self, evidence=None):
+    def finish(
+        self,
+        evidence=None,
+        *,
+        spatial_blocks=None,
+        service_quality=None,
+        service_bits=0,
+        shadow_bits=0,
+    ):
         window = self.open_window
         if window is None:
             raise ValueError("no open window")
@@ -250,7 +300,8 @@ class Session:
                 )
                 if decision == "reject":
                     self.failed_pairs.add((self.active, window.peer))
-                if not self.queue:
+                self.reconsider = self.adaptive and len(self.tried) < self.rules.shortlist
+                if not self.queue and not self.reconsider:
                     self.resume_at = self.index + self.rules.cooldown
         elif window.purpose == "postcheck":
             # 区间始终为 新相对旧 的效用差。未能确认非劣也撤回这次试用。
@@ -263,5 +314,22 @@ class Session:
             self.previous = None
             self.queue.clear()
             self.resume_at = self.index + self.rules.cooldown
+        self.history.append(
+            Observation(
+                window.index,
+                window.region,
+                window.active,
+                window.peer,
+                window.purpose,
+                decision,
+                evidence.users if evidence else 0,
+                evidence.low if usable else None,
+                evidence.high if usable else None,
+                spatial_blocks,
+                service_quality,
+                service_bits,
+                shadow_bits,
+            )
+        )
         self.open_window = None
         return decision

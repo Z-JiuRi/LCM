@@ -9,6 +9,8 @@ import torch
 
 from .bank.registry import Bank
 from .env.replay import replay
+from .policies.llm import DEFAULT_ENV, Config
+from .policies.transcript import LLMPolicy
 
 
 def parse_args(argv):
@@ -22,6 +24,15 @@ def parse_args(argv):
         command.add_argument("--bank", required=True, type=Path, help="训练运行的共同父目录")
     replaying.add_argument("--scenario", required=True, type=Path, help="含地块窗口和预算的 JSON")
     replaying.add_argument("--output", required=True, type=Path, help="回放记录 JSON 新文件")
+    replaying.add_argument(
+        "--policy", choices=("rule", "rule-adaptive", "llm-live", "llm-replay"), default="rule"
+    )
+    replaying.add_argument(
+        "--env-file", type=Path, help="在线模式的配置，默认使用模块目录下的 .env"
+    )
+    replaying.add_argument(
+        "--policy-trace", type=Path, help="在线新建或离线读取的公开决策记录 JSONL"
+    )
     return parser.parse_args(argv)
 
 
@@ -52,9 +63,34 @@ def run(args):
         )
         return 0
     scenario = json.loads(args.scenario.read_text(encoding='utf-8'))
-    if not isinstance(scenario, dict) or "policy" in scenario:
+    if not isinstance(scenario, dict) or {"policy", "adaptive"} & scenario.keys():
         raise ValueError("scenario must be a JSON object containing replay parameters")
-    result = replay(bank, args.scenario.resolve().parent, **scenario)
+    base = args.scenario.resolve().parent
+    if args.env_file and args.policy != "llm-live":
+        raise ValueError("--env-file applies only to llm-live")
+    if args.policy.startswith("llm-"):
+        live = args.policy == "llm-live"
+        trace = args.policy_trace
+        if not live and trace is None:
+            raise ValueError("llm-replay requires --policy-trace")
+        if trace is None:
+            trace = args.output.with_name(args.output.name + ".llm.jsonl")
+        if trace.resolve() == args.output.resolve():
+            raise ValueError("policy trace and output require distinct files")
+        config = Config.read(args.env_file or DEFAULT_ENV) if live else None
+        if live:
+            trace.parent.mkdir(parents=True, exist_ok=True)
+        with trace.open("x" if live else "r", encoding="utf-8") as stream:
+            policy = LLMPolicy(stream, bank, scenario, config=config)
+            result = replay(bank, base, policy=policy, adaptive=True, **scenario)
+            result["settings"].update(policy=args.policy, model=policy.model)
+            result["policy_calls"] = policy.calls
+    else:
+        if args.policy_trace is not None:
+            raise ValueError("--policy-trace applies only to LLM policies")
+        result = replay(bank, base, adaptive=args.policy == "rule-adaptive", **scenario)
+        if args.policy == "rule-adaptive":
+            result["settings"]["policy"] = args.policy
     output = json.dumps(result, indent=2, ensure_ascii=False, allow_nan=False)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with args.output.open('x', encoding='utf-8') as f:

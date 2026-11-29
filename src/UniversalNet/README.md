@@ -1,5 +1,7 @@
 # UniversalNet CSI 压缩反馈
 
+从清单加载、量化训练到模型库登记的接口见[代码实现说明](../../docs/代码实现/UniversalNet.md)。
+
 从仓库根目录运行，在 Conda `lcm` 中把已有的 TXT 路径交给脚本。
 
 ```bash
@@ -50,8 +52,6 @@ exp_name=crnet-eg-4bit bash src/UniversalNet/scripts/test.sh /path/to/splits.txt
 - 也可直接运行 `python src/UniversalNet/main.py /path/to/splits.txt --cpu`，用 `--help` 查看完整参数。结果包含 `args.json`、`history.json`、`metrics.json`、`run.log` 和训练权重。
 - 基础张量入口移植自服务器的 UniversalCSI，保留 [MIT 许可证](LICENSE)。本地测试命令为 `python -m unittest discover -s src/UniversalNet/tests -v`。
 
-## 本次验证范围
+## 已有实验
 
-只做真实CSI的小样本流程测试：16条训练、8条验证、8条测试，1轮4次优化，随后重载权重独立测试。真实数据提取临时脚本放服务器运行目录，未加入训练框架；无完整训练、无微调实验、不评价模型优劣。服务器记录位于`/nfs5/zxd/Huawei/WirelessTrust-runs/universalnet-basic-smoke-20261106/`；独立重载测试MSE为1.4908504486、NMSE为4.7446408272 dB，与训练末尾测试一致，仅作为流程核查记录。当前服务器已无独立SMOKE_TEST.md和SOURCE.json，不继续引用不存在的文件。
-
-上次自行增加的扁平model/data/train框架已移出并备份，不与本目录并行维护。
+服务器上的基础模型库已完成 3 种架构 × 2 种反馈方式 × 9 种位宽的 54 组训练。当前库按验证集 NMSE 保存各组最佳权重，LCMAgent 从训练运行的共同父目录读取模型。集群分配可用 `bash src/UniversalNet/scripts/run.sh --plan` 查看；本地执行 `python src/UniversalNet/scripts/monitor.py --once` 可查进度。[集群训练配置](scripts/run.sh) · [生命周期回放记录](../LCMAgent/TEST_RESULTS.md)

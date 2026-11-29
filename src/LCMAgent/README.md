@@ -31,6 +31,23 @@
 
 在 `policies/` 实现 `shortlist(context, candidates)`，通过 `Session(..., policy=adapter)` 或 `replay(..., policy=adapter)` 注入即可。CLI 默认使用 `RulePolicy`。模型权重、原始 CSI、私有评分和可写会话状态均由对应模块持有。执行层会检查提议是否越界、重复或超过短名单上限。策略超时则继续在役服务。合法提议也必须经过配对验证、ACK 和上线后复核。可运行的策略替换测试见 [test_policy.py](tests/test_policy.py)。
 
+`rules.selection` 决定候选循环。默认 `queue` 保持原行为：一次取得至多 `shortlist` 个候选并依次验证。`requery` 每次触发至多试 `shortlist` 个候选，每次只向策略要一个；候选被拒或证据不足且额度未用完时，下一窗口带着已结算的公开历史重新询问，并排除本轮试过的候选。两种循环的统计门槛和区间水平相同，上线复核始终优先。策略可见的历史是 `Outcome` 记录：窗口、区域、目的、在役与影子版本、判定、配对 UE 数和效用增益区间，不含 UE 行号、位置或私有 NMSE。
+
+### LLM 候选策略
+
+[`policies/llm.py`](policies/llm.py) 用标准库调用 OpenAI 兼容的 `/chat/completions`，回复须为 `{"candidates": [...], "rationale": "..."}`。端点配置写在本目录的 `.env`（已被 git 忽略），使用小写键 `base_url`、`api_key`、`model`。密钥只进请求头，不写入录制、日志或回放结果。提示中的区域名按出现顺序匿名为 `R1`、`R2` 等。超时、HTTP 错误、无法解析的回复和录制缺失都记为 `policy_<原因>` 并继续在役服务，不消耗探测额度。合法 JSON 但越界、重复或超长的提议仍由 `Session` 拒为 `invalid_proposal`。
+
+```bash
+# 在线调用并录制（录制文件必须是新文件）；LLM 默认使用 requery 循环
+python -m src.LCMAgent bank-replay --bank "$BANK" --scenario src/LCMAgent/configs/bank-replay.json \
+  --policy llm-live --llm-record exps/llm-calls.jsonl --output exps/bank-llm-live.json
+# 只读录制、不联网复现；请求或上下文不同即视为缺失
+python -m src.LCMAgent bank-replay --bank "$BANK" --scenario src/LCMAgent/configs/bank-replay.json \
+  --policy llm-replay --llm-record exps/llm-calls.jsonl --output exps/bank-llm-replay.json
+```
+
+录制按请求内容（提示版本、模型名、匿名化上下文、候选和历史）取哈希作为键，同一键按录制顺序依次取用。回放结果的 `settings.policy` 记录策略名、模型、提示版本、录制文件哈希和缺失次数。规则策略与 LLM 比较时，应在同一场景、种子和 `--selection requery` 下运行。
+
 ## 运行
 
 在包含训练产物和地块数据的仓库根目录执行，Python 环境为 `lcm`。命令行固定使用 CPU 两线程，复现实验时应保持相同的线程数。输出文件名须未被使用。

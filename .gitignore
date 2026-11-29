@@ -12,6 +12,9 @@ __pycache__/
 
 /reference/DeepMIMO-v4/
 
+# 本地端点配置与密钥（如 src/LCMAgent/.env）
+.env
+
 # 本地数据与实验输出
 /exps/
 /src/UniversalNet/exps/

@@ -22,7 +22,34 @@ def parse_args(argv):
         command.add_argument("--bank", required=True, type=Path, help="训练运行的共同父目录")
     replaying.add_argument("--scenario", required=True, type=Path, help="含地块窗口和预算的 JSON")
     replaying.add_argument("--output", required=True, type=Path, help="回放记录 JSON 新文件")
-    return parser.parse_args(argv)
+    replaying.add_argument(
+        "--policy", choices=("rule", "llm-live", "llm-replay"), default="rule",
+        help="候选策略；llm-live 在线调用并录制，llm-replay 只读录制、不联网",
+    )
+    replaying.add_argument(
+        "--llm-record", type=Path, help="LLM 录制 JSONL（live 写新文件，replay 读取）"
+    )
+    replaying.add_argument("--llm-env", type=Path, help="端点配置，默认 src/LCMAgent/.env")
+    replaying.add_argument("--llm-timeout", type=float, default=30.0, help="单次请求超时秒数")
+    replaying.add_argument(
+        "--selection", choices=("queue", "requery"),
+        help="候选循环；rule 默认 queue（原行为），LLM 默认 requery",
+    )
+    args = parser.parse_args(argv)
+    if args.command == "bank-replay" and args.policy != "rule" and args.llm_record is None:
+        parser.error("LLM policies require --llm-record")
+    return args
+
+
+def make_policy(args):
+    if args.policy == "rule":
+        return None
+    from .policies import llm
+
+    if args.policy == "llm-replay":
+        return llm.ReplayPolicy(args.llm_record)
+    settings = llm.load_env(args.llm_env or llm.DEFAULT_ENV)
+    return llm.LivePolicy(settings, timeout=args.llm_timeout, record=args.llm_record)
 
 
 def run(args):
@@ -54,7 +81,19 @@ def run(args):
     scenario = json.loads(args.scenario.read_text(encoding='utf-8'))
     if not isinstance(scenario, dict) or "policy" in scenario:
         raise ValueError("scenario must be a JSON object containing replay parameters")
-    result = replay(bank, args.scenario.resolve().parent, **scenario)
+    rules = dict(scenario.get("rules") or {})
+    selection = args.selection or ("queue" if args.policy == "rule" else "requery")
+    if args.selection is None and "selection" in rules:
+        selection = rules["selection"]
+    elif rules.get("selection", selection) != selection:
+        raise ValueError("--selection disagrees with the scenario rules")
+    scenario["rules"] = dict(rules, selection=selection)
+    policy = make_policy(args)
+    try:
+        result = replay(bank, args.scenario.resolve().parent, policy=policy, **scenario)
+    finally:
+        if policy is not None:
+            policy.close()
     output = json.dumps(result, indent=2, ensure_ascii=False, allow_nan=False)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with args.output.open('x', encoding='utf-8') as f:

@@ -15,6 +15,21 @@ class Candidate:
 
 
 @dataclass(frozen=True)
+class Outcome:
+    """一次已结算的配对窗口：验证（新相对在役）或上线复核（新相对旧）的公开结论。"""
+
+    window: int
+    region: str
+    purpose: str
+    active: str
+    peer: str
+    decision: str
+    users: int
+    low: float | None
+    high: float | None
+
+
+@dataclass(frozen=True)
 class SelectionContext:
     window: int
     region: str
@@ -23,6 +38,16 @@ class SelectionContext:
     cap_bits: int
     pair_cap_bits: int
     limit: int
+    history: tuple[Outcome, ...] = ()
+    attempt: int = 1
+
+
+class PolicyUnavailable(Exception):
+    """策略暂时给不出提议（超时、端点故障、回复格式错误、录制缺失）；执行层继续在役服务。"""
+
+    def __init__(self, reason):
+        super().__init__(reason)
+        self.reason = reason
 
 
 class CandidatePolicy(Protocol):

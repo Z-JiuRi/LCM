@@ -354,5 +354,6 @@ def replay(
             input_noise=input_noise,
             pilot_noise=pilot_noise,
             segments=[asdict(s) for s in segments],
+            policy=getattr(session.policy, "describe", lambda: dict(name="rule"))(),
         ),
     )

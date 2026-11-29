@@ -489,6 +489,54 @@ class RegistryTest(unittest.TestCase):
         self.assertNotEqual(second.returncode, 0)
         self.assertEqual(output.read_bytes(), written)
 
+    def test_llm_cli_records_live_calls_and_replays_them_offline(self):
+        from .test_llm import FAKE_KEY, FakeEndpoint, first_listed
+
+        server = FakeEndpoint(first_listed)
+        self.addCleanup(server.close)
+        work = Path(tempfile.mkdtemp(dir=self._tmp.name))
+        env = work / '.env'
+        env.write_text(''.join(f'{k}={v}\n' for k, v in server.settings.items()), encoding='utf-8')
+        scenario_path = self.data_root / f'scenario-{work.name}.json'
+        scenario_path.write_text(json.dumps(self.replay_scenario()), encoding='utf-8')
+        record = work / 'llm.jsonl'
+        repo = Path(registry.__file__).resolve().parents[3]
+
+        def cli(name, *extra):
+            command = [sys.executable, '-m', 'src.LCMAgent', 'bank-replay', '--bank',
+                       str(self.bank_root), '--scenario', str(scenario_path),
+                       '--output', str(work / name), *extra]
+            return subprocess.run(command, capture_output=True, text=True, timeout=300, cwd=repo)
+
+        live = cli('live.json', '--policy', 'llm-live', '--llm-env', str(env),
+                   '--llm-record', str(record))
+        self.assertEqual(live.returncode, 0, live.stderr[-2000:])
+        self.assertTrue(server.requests)
+        offline = cli('replay.json', '--policy', 'llm-replay', '--llm-record', str(record))
+        self.assertEqual(offline.returncode, 0, offline.stderr[-2000:])
+        live_out = json.loads((work / 'live.json').read_text())
+        replay_out = json.loads((work / 'replay.json').read_text())
+        # 同为 CLI 两线程：事件逐项相同，且确实发生过 LLM 选出的验证窗口
+        self.assertEqual(live_out['events'], replay_out['events'])
+        self.assertTrue(any(e['purpose'] == 'validate' for e in live_out['events']))
+        self.assertEqual(live_out['settings']['rules']['selection'], 'requery')
+        self.assertEqual(replay_out['settings']['policy']['cache_misses'], 0)
+        self.assertEqual(live_out['settings']['policy']['name'], 'llm-live')
+        for text in (record.read_text(), (work / 'live.json').read_text()):
+            self.assertNotIn(FAKE_KEY, text)
+        self.assertNotIn('replay-a', record.read_text())  # 区域名已匿名化
+        # 缺录制参数、录制不存在、录制已存在（拒绝覆盖）都是输入错误
+        for number, (extra, message) in enumerate((
+            (('--policy', 'llm-replay'), 'require --llm-record'),
+            (('--policy', 'llm-replay', '--llm-record', str(work / 'none.jsonl')), 'none.jsonl'),
+            (('--policy', 'llm-live', '--llm-env', str(env), '--llm-record', str(record)),
+             'llm.jsonl'),
+        )):
+            with self.subTest(extra=extra):
+                result = cli(f'bad-{number}.json', *extra)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn(message, result.stderr)
+
 
 if __name__ == '__main__':
     unittest.main()

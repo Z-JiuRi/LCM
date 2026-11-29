@@ -3,7 +3,13 @@
 from dataclasses import dataclass
 from math import isfinite
 
-from ..policies.base import Candidate, CandidatePolicy, SelectionContext
+from ..policies.base import (
+    Candidate,
+    CandidatePolicy,
+    Outcome,
+    PolicyUnavailable,
+    SelectionContext,
+)
 from ..policies.rule import RulePolicy
 
 
@@ -19,6 +25,10 @@ class Rules:
     post_loss: float = 0.02
     quality_floor: float | None = None
     probe_windows: int | None = 8
+    # queue：一次取得至多 shortlist 个候选依次验证（原行为）。
+    # requery：每次触发至多试 shortlist 个候选，每次只要一个；被拒或证据不足后下一窗口重询。
+    selection: str = "queue"
+    history: int = 16
 
     def __post_init__(self):
         if (
@@ -47,6 +57,10 @@ class Rules:
             raise ValueError("quality_floor must be a finite nonnegative link utility")
         if any(not isfinite(v) or v < 0 for v in (self.gain, self.post_loss)):
             raise ValueError("gain and post_loss must be finite and nonnegative")
+        if self.selection not in ("queue", "requery"):
+            raise ValueError("selection must be 'queue' or 'requery'")
+        if type(self.history) is not int or self.history < 0:
+            raise ValueError("history must be a nonnegative integer")
 
 
 @dataclass(frozen=True)
@@ -105,7 +119,24 @@ class Session:
         self.queue = []
         self.spent_probes = 0
         self.failed_pairs = set()
+        self.history = []  # 已结算配对窗口的公开摘要
+        self.round_tried, self.round_attempts, self.requery_due = set(), 0, False
         self.index = self.generation = self.serial = self.bad_count = self.resume_at = 0
+
+    def _end_round(self):
+        self.round_tried.clear()
+        self.round_attempts, self.requery_due = 0, False
+
+    def _settle(self, window, evidence, decision):
+        users = evidence.users if evidence is not None else 0
+        bounds = [
+            v if v is not None and isfinite(v) else None
+            for v in ((evidence.low, evidence.high) if evidence is not None else (None, None))
+        ]
+        self.history.append(
+            Outcome(window.index, window.region, window.purpose, window.active, window.peer,
+                    decision, users, *bounds)
+        )
 
     def _activate(self, name):
         if self.active != name:
@@ -117,7 +148,11 @@ class Session:
         candidates = []
         for name in sorted(feasible - {self.active}):
             card = self.profiles[name]
-            if card.max_bits <= remaining and (self.active, name) not in self.failed_pairs:
+            if (
+                card.max_bits <= remaining
+                and (self.active, name) not in self.failed_pairs
+                and name not in self.round_tried
+            ):
                 candidates.append(
                     Candidate(
                         name,
@@ -134,6 +169,8 @@ class Session:
             proposal = self.policy.shortlist(context, tuple(candidates))
         except TimeoutError:
             return [], "policy_timeout"
+        except PolicyUnavailable as exc:
+            return [], "policy_" + str(exc.reason)
         allowed = {c.name for c in candidates}
         if (
             not isinstance(proposal, tuple)
@@ -165,6 +202,7 @@ class Session:
         reason = "hold"
         if changed:
             self.failed_pairs.clear()
+            self._end_round()
             self.bad_count = int(link_bad)
             self.queue.clear()
             self.pending = None
@@ -187,27 +225,46 @@ class Session:
                 reason = "ack_missing_or_stale"
                 self.resume_at = self.index + self.rules.cooldown
                 self.queue.clear()
+                self.requery_due = False
         peer, purpose = None, "service"
         if self.previous is not None:
             peer, purpose = self.previous, "postcheck"
         elif self.active is not None and self.index >= self.resume_at:
-            refresh = changed or (self.bad_count >= self.rules.bad_windows and not self.queue)
+            alarm = self.bad_count >= self.rules.bad_windows and not self.queue
+            refresh = changed or alarm or self.requery_due
             quota = self.rules.probe_windows
             if (refresh or self.queue) and quota is not None and self.spent_probes + 2 > quota:
                 self.queue.clear()
+                self.requery_due = False
                 reason = "probe_budget_reserved_for_postcheck"
             elif refresh:
-                if not changed:
-                    trigger = "sustained_quality_alarm"
+                if self.requery_due and not changed:
+                    trigger = "requery"
+                else:
+                    self._end_round()
+                    if not changed:
+                        trigger = "sustained_quality_alarm"
+                self.requery_due = False
                 self.bad_count = 0
+                requery = self.rules.selection == "requery"
                 context = SelectionContext(
-                    self.index, region, trigger, self.active, cap, pair_cap, self.rules.shortlist
+                    self.index,
+                    region,
+                    trigger,
+                    self.active,
+                    cap,
+                    pair_cap,
+                    1 if requery else self.rules.shortlist,
+                    tuple(self.history[-self.rules.history:]) if self.rules.history else (),
+                    self.round_attempts + 1,
                 )
                 self.queue, hold_reason = self._shortlist(feasible, context)
                 if hold_reason and (reason == "hold" or hold_reason != "no_probe_candidate"):
                     reason = hold_reason
             if self.queue:
                 peer, purpose = self.queue.pop(0), "validate"
+                self.round_tried.add(peer)
+                self.round_attempts += 1
         if peer is not None:
             self.spent_probes += 1
         self.open_window = Window(
@@ -250,7 +307,12 @@ class Session:
                 )
                 if decision == "reject":
                     self.failed_pairs.add((self.active, window.peer))
-                if not self.queue:
+                if (
+                    self.rules.selection == "requery"
+                    and self.round_attempts < self.rules.shortlist
+                ):
+                    self.requery_due = True
+                elif not self.queue:
                     self.resume_at = self.index + self.rules.cooldown
         elif window.purpose == "postcheck":
             # 区间始终为 新相对旧 的效用差。未能确认非劣也撤回这次试用。
@@ -262,6 +324,9 @@ class Session:
                 decision = "rollback"
             self.previous = None
             self.queue.clear()
+            self.requery_due = False
             self.resume_at = self.index + self.rules.cooldown
+        if window.purpose in ("validate", "postcheck"):
+            self._settle(window, evidence, decision)
         self.open_window = None
         return decision

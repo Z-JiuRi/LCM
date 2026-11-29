@@ -1,0 +1,15 @@
+# LCMAgent 包的代码风格配置：行宽 100，保留原有单引号风格。
+# 用法（仓库根）：ruff format src/LCMAgent && ruff check src/LCMAgent
+line-length = 100
+target-version = "py310"
+
+[format]
+quote-style = "preserve"
+
+[lint]
+# E/W：pycodestyle；F：pyflakes（未用变量/导入）；I：import 排序；E701/E702 禁止单行多语句
+select = ["E", "W", "F", "I"]
+ignore = ["E731"]  # 允许少量 lambda 赋值
+
+[lint.isort]
+known-first-party = ["src"]

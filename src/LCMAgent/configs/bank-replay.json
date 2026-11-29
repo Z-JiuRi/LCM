@@ -1,0 +1,26 @@
+{
+  "fallback": "csinet_plus-plain-q01",
+  "seed": 42,
+  "window_size": 16,
+  "segments": [
+    {
+      "csi": "../../../data/csi/city-1km-batch28-run01/parcels/parcel-0002/csi.npy",
+      "windows": 3,
+      "cap_bits": 9000,
+      "pair_cap_bits": 18000,
+      "deliver_delayed_report": true
+    },
+    {
+      "csi": "../../../data/csi/city-1km-batch28-run01/parcels/parcel-0002/csi.npy",
+      "windows": 1,
+      "cap_bits": 256,
+      "pair_cap_bits": 256
+    },
+    {
+      "csi": "../../../data/csi/city-1km-batch28-run01/parcels/parcel-0005/csi.npy",
+      "windows": 3,
+      "cap_bits": 9000,
+      "pair_cap_bits": 18000
+    }
+  ]
+}

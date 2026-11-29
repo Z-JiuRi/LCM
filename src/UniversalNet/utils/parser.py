@@ -40,8 +40,10 @@ def parse_args(argv=None):
     ):
         p.add_argument("--" + name, type=int, default=default)
     p.add_argument("--lr_init", type=float, default=2e-4)
+    p.add_argument("--lr_min", type=float, help="cosine learning rate floor (default: 5e-5)")
     p.add_argument("--weight_decay", type=float, default=1e-3)
     p.add_argument("--scheduler", choices=["const", "cosine"], default="cosine")
+    p.add_argument("--warmup_epochs", type=int, help="cosine warmup epochs (default: 10%% of training)")
     p.add_argument("--cpu", action="store_true")
     p.add_argument("--gpu", type=int, default=0)
     p.add_argument("--evaluate", action="store_true")
@@ -58,6 +60,12 @@ def parse_args(argv=None):
             p.error(name + " must be positive")
     if args.workers < 0:
         p.error("workers must be nonnegative")
+    if args.warmup_epochs is not None and not 0 <= args.warmup_epochs < args.epochs:
+        p.error("--warmup_epochs must be nonnegative and less than --epochs")
+    if args.lr_min is None:
+        args.lr_min = 5e-5
+    elif not 0 <= args.lr_min <= args.lr_init:
+        p.error("--lr_min must be between zero and --lr_init")
     if args.num_blocks is not None and args.num_blocks < 0:
         p.error("num_blocks must be nonnegative")
     if args.evaluate and not args.pretrained:

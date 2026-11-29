@@ -81,9 +81,12 @@ def main(argv=None):
             group.append(param)
         optimizer = torch.optim.AdamW([{"params": decay, "weight_decay": args.weight_decay},
                                        {"params": no_decay, "weight_decay": 0.}], lr=args.lr_init)
-        steps = args.epochs * len(loaders["train"])
+        steps_per_epoch = len(loaders["train"])
+        steps = args.epochs * steps_per_epoch
+        warmup_steps = (.1 * steps if args.warmup_epochs is None else
+                        args.warmup_epochs * steps_per_epoch)
         scheduler = (FakeLR(optimizer) if args.scheduler == "const" else
-                     WarmUpCosineAnnealingLR(optimizer, steps, .1 * steps, eta_min=5e-5))
+                     WarmUpCosineAnnealingLR(optimizer, steps, warmup_steps, eta_min=args.lr_min))
         trainer = Trainer(model, device, optimizer, criterion, scheduler, checkpoints,
                           checkpoint_metadata=metadata)
         history = trainer.loop(args.epochs, loaders["train"], loaders["val"])

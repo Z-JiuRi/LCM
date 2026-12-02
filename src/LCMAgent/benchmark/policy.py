@@ -22,12 +22,9 @@ def model_card(profile):
     )
 
 
-def public_request(context, candidates, profiles, mask):
-    observations = context.history
-    if mask:
-        observations = tuple(replace(h, gain_low=None, gain_high=None) for h in observations)
+def public_request(context, candidates, profiles):
     ctx = asdict(context)
-    ctx["history"] = [asdict(h) for h in observations]
+    ctx["history"] = [asdict(h) for h in context.history]
     ctx["active_card"] = model_card(profiles[context.active])
     return dict(context=ctx, candidates=[asdict(c) for c in candidates])
 
@@ -43,10 +40,16 @@ class Tape(LLMPolicy):
         self.records = []
         if stored is None:
             self.model = config.model
+            self.settings = dict(
+                temperature=config.temperature,
+                timeout_seconds=config.timeout,
+                response_format=config.response_format,
+            )
         else:
             if stored["signature"] != signature:
                 raise ValueError("incompatible benchmark transcript")
             self.model = stored["model"]
+            self.settings = stored["settings"]
             self.records = stored["records"]
 
     def choose(self, payload):
@@ -60,12 +63,17 @@ class Tape(LLMPolicy):
         self.index += 1
         if outcome["status"] != "ok":
             raise PolicyUnavailable(outcome["status"])
-        return tuple(validate_names(outcome, payload))
+        try:
+            return tuple(validate_names(outcome, payload))
+        except ValueError as exc:
+            raise PolicyUnavailable("invalid_proposal") from exc
 
     def complete(self):
         if self.index != len(self.records):
             raise ValueError("unused transcript calls")
-        return dict(signature=self.signature, model=self.model, records=self.records)
+        return dict(
+            signature=self.signature, model=self.model, settings=self.settings, records=self.records
+        )
 
 
 class Policy:
@@ -78,7 +86,12 @@ class Policy:
         self.calls = []
 
     def shortlist(self, context, candidates):
-        public = public_request(context, candidates, self.profiles, self.mask)
+        if self.mask:
+            context = replace(
+                context,
+                history=tuple(replace(h, gain_low=None, gain_high=None) for h in context.history),
+            )
+        public = public_request(context, candidates, self.profiles)
         ctx = public["context"]
         active = ctx["active_card"]
         log = dict(
@@ -136,11 +149,11 @@ class Policy:
         return (ranked[0].name,)
 
 
-def make_tape(kind, plan_id, versions, mask, path, env):
+def make_tape(kind, plan_id, versions, mask, path, env, *, development=False):
     if kind not in ("llm-live", "llm-replay"):
         return None
     signature = digest(dict(plan=plan_id, versions=versions, mask=mask, prompt=PROMPT))
     if kind == "llm-replay":
         return Tape(None, signature, read_json(path))
     cfg = Config.read(env)
-    return Tape(replace(cfg, timeout=60), signature)
+    return Tape(cfg if development else replace(cfg, timeout=60), signature)

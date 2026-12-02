@@ -1,4 +1,4 @@
-"""以冻结的提议及证据重放 Session，不调用策略或网络，先核对状态，再允许评分。"""
+"""重放确定性策略或 LLM 录制，核对每次提议、实测证据与状态机结算。"""
 
 from dataclasses import asdict, replace
 from functools import lru_cache
@@ -7,56 +7,34 @@ import numpy as np
 
 from ..engine.session import Rules
 from ..env.replay import ReplayRadio
-from ..policies.base import PolicyUnavailable
 from .artifacts import digest
-from .policy import POLICIES, Policy, public_request
-from .runner import begin_window, confirmed, initial_model, start_session, versions
+from .policy import Policy, make_tape
+from .runner import (
+    begin_window,
+    confirmed,
+    initial_model,
+    policy_threshold,
+    start_session,
+    versions,
+)
 
 
-class Decisions:
-    def __init__(self, calls, profiles, run):
-        self.calls = iter(calls)
-        self.profiles = profiles
-        self.mask = run["mask_intervals"]
-        kind = run["policy"]
-        if kind not in POLICIES:
-            raise ValueError("unrecognized policy")
-        self.deterministic = (
-            None
-            if kind.startswith("llm-")
-            else Policy(kind, profiles, run["threshold"], self.mask, None)
-        )
+class Decisions(Policy):
+    """重算每次公开提议；LLM 只重放已冻结的录制文件。"""
+
+    def __init__(self, record, profiles, run, tape):
+        super().__init__(run["policy"], profiles, run["threshold"], run["mask_intervals"], tape)
+        self.expected = iter(record["calls"])
 
     def shortlist(self, context, candidates):
-        call = next(self.calls, None)
-        public = public_request(context, candidates, self.profiles, self.mask)
-        if (
-            call is None
-            or call["request"] != digest(public)
-            or call["window"] != context.window
-            or call["region"] != context.region
-            or call["attempt"] != context.attempt
-            or call["admissible"] != [c.name for c in candidates]
-            or call["active_card"] != public["context"]["active_card"]
-            or call["prior_observations"] != public["context"]["history"]
-        ):
-            raise ValueError("recorded decision differs from public inputs")
-        status = call["status"]
-        names = tuple(call["candidates"])
-        if self.deterministic is not None:
-            expected = self.deterministic.shortlist(context, candidates)
-            if names != expected or status != ("propose" if expected else "hold"):
-                raise ValueError("recorded proposal differs from deterministic policy")
-        if status == "propose" and names:
-            return names
-        if status == "hold" and not names:
-            return ()
-        if (
-            status in ("invalid_proposal", "policy_error", "policy_timeout", "trace_miss")
-            and not names
-        ):
-            raise PolicyUnavailable(status)
-        raise ValueError("inconsistent recorded policy outcome")
+        expected = next(self.expected, None)
+        try:
+            return super().shortlist(context, candidates)
+        finally:
+            if not self.calls or self.calls[-1] != expected:
+                raise ValueError(
+                    "recorded proposal differs from deterministic policy or LLM transcript"
+                )
 
 
 def paired_measurements(plan, bank, data):
@@ -72,14 +50,28 @@ def paired_measurements(plan, bank, data):
     return measure
 
 
-def audit(plan, bank, data, run, measure):
+def audit(plan, bank, data, run, measure, run_path):
     if (
-        run["plan"] != digest(plan)
+        run["threshold"]
+        != policy_threshold(run["policy"], run["threshold"], run["mask_intervals"], plan["suite"])
+        or run["plan"] != digest(plan)
         or run["versions"] != versions(bank)
         or run["inputs"] != data.fingerprints
         or len(run["cases"]) != len(plan["cases"])
     ):
         raise ValueError("run does not match complete plan, inputs or bank")
+    tape = None
+    if run["policy"].startswith("llm-"):
+        tape = make_tape(
+            "llm-replay",
+            run["plan"],
+            run["versions"],
+            run["mask_intervals"],
+            run_path.parent / run["trace_path"],
+            None,
+        )
+        if tape.model != run["model"]:
+            raise ValueError("run and transcript identify different LLMs")
     for case, record in zip(plan["cases"], run["cases"], strict=True):
         initial = initial_model(case, plan, bank)
         if (record["id"], record["initial"], record["condition"]) != (
@@ -88,8 +80,9 @@ def audit(plan, bank, data, run, measure):
             case["condition"],
         ):
             raise ValueError("wrong case identity or initial model")
-        policy = Decisions(record["calls"], bank.profiles, run)
+        policy = Decisions(record, bank.profiles, run, tape)
         session = start_session(bank, case, initial, run["policy"], policy)
+        previous_rows = 0
         for visit, (st, logged) in enumerate(
             zip(case["stations"], record["stations"], strict=True), 1
         ):
@@ -98,13 +91,16 @@ def audit(plan, bank, data, run, measure):
                 raise ValueError("wrong station identity or entry")
             windows = plan["parcels"][st["parcel"]]["windows"]
             for step, (rows, e) in enumerate(zip(windows, logged["events"], strict=True), 1):
-                window = begin_window(session, case, visit, st, last=step == len(windows))
+                window, ack = begin_window(session, visit, st, step, last=step == len(windows))
+                if e["ack"] != ack:
+                    raise ValueError("logged ACK differs from frozen schedule and ticket")
                 if any(e[k] != v for k, v in asdict(window).items()):
                     raise ValueError("recorded action or generation differs from session")
                 if step == 1 and window.active != logged["active"]:
                     raise ValueError("incorrect station start")
                 pilots = 2 * len(rows) * 8 * 4 if window.peer else 0
-                stale = len(rows) if st["stale"] and window.index > 1 else 0
+                stale = previous_rows if step == st["late_report"] else 0
+                previous_rows = len(rows)
                 if (
                     pilots != e["pilot_symbols"]
                     or stale != e["stale_reports_dropped"]
@@ -129,7 +125,21 @@ def audit(plan, bank, data, run, measure):
                         raise ValueError(
                             "recorded paired-window cost differs from measured reports"
                         )
-                    # 接近阈值时按原始全精度证据重放在线判决。
+                    if lo is not None:
+                        if window.purpose == "postcheck":
+                            same_verdict = (lo >= -session.rules.post_loss) == (
+                                ev.low >= -session.rules.post_loss
+                            )
+                        else:
+                            same_verdict = (
+                                (lo > session.rules.gain),
+                                (hi <= session.rules.gain),
+                            ) == (ev.low > session.rules.gain, ev.high <= session.rules.gain)
+                        if not same_verdict:
+                            raise ValueError(
+                                "recorded interval crosses a different decision threshold"
+                            )
+                    # 保留实际在线呈给后续策略的全精度公开值。
                     ev = replace(ev, low=lo, high=hi)
                 elif lo is not None or hi is not None:
                     raise ValueError("unexpected service evidence")
@@ -139,9 +149,13 @@ def audit(plan, bank, data, run, measure):
                     service_bits=e["service_bits"],
                     shadow_bits=e["shadow_bits"],
                 )
+                if e["prepared"] != (asdict(session.pending) if session.pending else None):
+                    raise ValueError("wrong prepared ticket")
                 if decision != e["decision"] or e["confirmed"] != confirmed(session):
                     raise ValueError("recorded settlement differs from evidence and ACK")
             if session.previous or session.pending or logged["exit"] != confirmed(session):
                 raise ValueError("unconfirmed station exit")
-        if next(policy.calls, None) is not None:
+        if next(policy.expected, None) is not None:
             raise ValueError("unused policy decision")
+    if tape and digest(tape.complete()) != run["trace_digest"]:
+        raise ValueError("run and LLM transcript digest differ")

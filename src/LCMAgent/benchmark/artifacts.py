@@ -17,7 +17,10 @@ def digest(value):
 
 def file_digest(path):
     with Path(path).open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
+        h = hashlib.sha256()
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            h.update(chunk)
+        return h.hexdigest()
 
 
 def write_json(path, value):
@@ -39,7 +42,12 @@ def write_json(path, value):
 
 def read_json(path):
     doc = json.loads(Path(path).read_text(encoding="utf-8"))
-    if doc.get("schema") != 1 or digest(doc["data"]) != doc.get("sha256"):
+    if (
+        not isinstance(doc, dict)
+        or doc.get("schema") != 1
+        or "data" not in doc
+        or digest(doc["data"]) != doc.get("sha256")
+    ):
         raise ValueError(f"invalid artifact: {path}")
     return doc["data"]
 

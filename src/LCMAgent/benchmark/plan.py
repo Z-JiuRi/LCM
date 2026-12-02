@@ -12,6 +12,7 @@ from .artifacts import digest, file_digest, output_dir, write_json
 
 MAIN = (6, 10, 14, 19, 27, 33, 34, 35, 36, 38, 40, 45, 46, 47, 48, 49, 51, 56, 58, 59)
 DEV = (15, 50, 8, 31, 32, 28, 11, 18, 54, 1, 21, 13, 23, 57, 42, 29, 39, 20, 60, 7)
+REPLAY_DEV = (2, 5)
 SMALL = (17, 22, 24, 25, 43)
 NINE = (40, 19, 36, 45, 46, 47, 48, 58, 59)
 NINE_M = (0, 40, 80, 30, 25, 25, 25, 30, 25)
@@ -67,13 +68,23 @@ def far_enough(points, observed, metres):
 def partition(k, valid, pos, seed, *, small=False):
     rows = np.flatnonzero(valid)
     xy = pos[rows, :2]
-    if len(xy) < 2:
+    if small:
+        try:
+            return partition(k, valid, pos, seed)
+        except CapacityError:
+            if not len(rows):
+                raise
+    if len(xy) < 2 and not small:
         raise CapacityError("fewer than two usable positions")
     cells, member = np.unique(np.floor(xy / 25).astype(int), axis=0, return_inverse=True)
     groups = {i: rows[member == i] for i in range(len(cells))}
-    val, vec = np.linalg.eigh(np.cov(xy.T))
-    axis = np.array([1.0, 0.0]) if val[0] == val[1] else vec[:, -1]
-    axis *= np.sign(axis[np.argmax(abs(axis))])
+    axis = np.array([1.0, 0.0])
+    if len(xy) > 1 and not small:
+        val, vec = np.linalg.eigh(np.cov(xy.astype(np.float64).T))
+        if val[1] - val[0] > 1e-12 * max(abs(val[1]), 1.0):
+            axis = vec[:, -1]
+            dominant = 0 if abs(axis[0]) >= abs(axis[1]) - 1e-12 else 1
+            axis *= np.sign(axis[dominant])
     side = -1 if hashlib.sha256(f"lcm-bm-v2:{k:04d}".encode()).digest()[0] % 2 else 1
     projection = ((cells + 0.5) * 25) @ axis * side
     order = sorted(groups, key=lambda i: (projection[i], *cells[i]))
@@ -90,23 +101,27 @@ def partition(k, valid, pos, seed, *, small=False):
         if i not in end
     }
     bins = {i: rr for i, rr in bins.items() if len(rr)}
-    num_groups = min(3, len(bins) // 4) if small else 3
-    if not num_groups:
-        raise CapacityError("insufficient independent online blocks")
-    slots = [[] for _ in range(num_groups)]
-    counts = [0] * num_groups
-    for i in sorted(bins, key=lambda i: (-len(bins[i]), *cells[i])):
-        choices = [g for g, b in enumerate(slots) if len(b) < 4] or list(range(num_groups))
-        g = min(choices, key=lambda g: (counts[g], g))
-        slots[g].append(i)
-        counts[g] += len(bins[i])
+    ranked = sorted(bins, key=lambda i: (-len(bins[i]), *cells[i]))
+    for n in (3, 2, 1) if small else (3,):
+        slots = [[] for _ in range(n)]
+        counts = [0] * n
+        for i in ranked:
+            choices = [g for g, blocks in enumerate(slots) if len(blocks) < 4] or range(n)
+            g = min(choices, key=lambda g: (counts[g], g))
+            slots[g].append(i)
+            counts[g] += len(bins[i])
+        if all(len(blocks) >= 4 and count >= 16 for blocks, count in zip(slots, counts)):
+            break
+    else:
+        if not small:
+            raise CapacityError("online group below four blocks or sixteen positions")
+        # 不足一个完整窗时仍测业务覆盖，但末窗不准发起验证。
+        rng = np.random.default_rng(derive_seed(seed, parcel(k), 0, "sample", "abc", 0))
+        chosen = sorted(rng.choice(rows, min(16, len(rows)), replace=False).tolist())
+        return [chosen], [], [[len(cells), len(rows)]]
     windows = []
     capacity = []
     for g, blocks in enumerate(slots):
-        if len(blocks) < 4 or counts[g] < 16:
-            if small:
-                continue
-            raise CapacityError("online group below four blocks or sixteen positions")
         rng = np.random.default_rng(derive_seed(seed, parcel(k), g, "sample", "abc", 0))
         shuffled = rng.permutation(sorted(blocks))[:16]
         picks = [int(rng.choice(bins[i])) for i in shuffled]
@@ -120,8 +135,15 @@ def partition(k, valid, pos, seed, *, small=False):
 
 
 def cases(suite, ids, quota):
-    def station(k, cap=WIDE, dist=0, *, ack=True, stale=False):
-        return dict(parcel=parcel(k), cap=cap[0], pair=cap[1], distance=dist, ack=ack, stale=stale)
+    def station(k, cap=WIDE, dist=0, *, drop_ack=None, late_report=None):
+        return dict(
+            parcel=parcel(k),
+            cap=cap[0],
+            pair=cap[1],
+            distance=dist,
+            drop_ack=drop_ack,
+            late_report=late_report,
+        )
 
     def case(key, condition, initial, stations, limit):
         return dict(id=key, condition=condition, initial=initial, stations=stations, quota=limit)
@@ -161,10 +183,15 @@ def cases(suite, ids, quota):
     result = [case(f"small-{k}", "small", WEAK, [station(k)], 3) for k in SMALL if k in ids]
     if len(playable) >= 3:
         a, b, c = playable[:3]
+        result.append(
+            case("budget", "budget", WEAK, [station(a), station(b, TIGHT), station(c)], 9)
+        )
+    if playable:
+        a = playable[0]
         result.extend(
             [
-                case("budget", "budget", WEAK, [station(a), station(b, TIGHT), station(c)], 9),
-                case("ack", "ack", WEAK, [station(a, ack=False, stale=True)], 3),
+                case("ack", "ack", WEAK, [station(a, drop_ack=2)], 3),
+                case("late", "late", WEAK, [station(a, late_report=2)], 3),
                 case("dual", "dual", WEAK, [station(a, (9000, 9000))], 3),
             ]
         )
@@ -185,11 +212,11 @@ def prepare(data, suite, out, *, seed=42, parcels=None, quota=None):
         "route9": NINE,
         "route20": TWENTY,
         "dev": DEV,
-        "stress": DEV[:4] + SMALL,
+        "stress": DEV + SMALL,
     }[suite]
     if parcels is not None:
         keys = tuple(parcels)
-        if not keys or not set(keys) <= set(DEV):
+        if not keys or not set(keys) <= set(DEV + REPLAY_DEV):
             raise ValueError("development parcels must be in the development list")
     if len(set(keys)) != len(keys):
         raise ValueError("duplicate parcel")
@@ -200,6 +227,9 @@ def prepare(data, suite, out, *, seed=42, parcels=None, quota=None):
     for k in keys:
         name = parcel(k)
         side = root / "parcels" / name / "ue.npz"
+        if not side.exists() and suite in ("dev", "stress") and parcels is None:
+            skipped[name] = "missing UE metadata"
+            continue
         ids, valid, pos, _ = metadata(side)
         if seen.intersection(ids.tolist()):
             raise ValueError("overlapping global UE identities")
@@ -217,6 +247,14 @@ def prepare(data, suite, out, *, seed=42, parcels=None, quota=None):
         private[name] = drows
     selected = [k for k in keys if parcel(k) in parts]
     episodes = cases(suite, selected, quota)
+    if suite == "stress":
+        used = {st["parcel"] for ep in episodes for st in ep["stations"]}
+        parts = {name: part for name, part in parts.items() if name in used}
+        private = {name: rows for name, rows in private.items() if name in used}
+        available = {ep["id"] for ep in episodes}
+        for item in ("budget", "ack", "late", "dual"):
+            if item not in available:
+                skipped[item] = "insufficient standard-capacity development parcels"
     if not episodes:
         raise CapacityError("no usable cases")
     if suite in ("controlled", "route20") and sum(map(len, private.values())) != 1230:

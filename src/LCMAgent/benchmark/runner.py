@@ -1,6 +1,7 @@
 """在线执行器只读取公共计划和 A–C 的 CSI。"""
 
 import math
+import os
 import time
 from dataclasses import asdict, replace
 from pathlib import Path
@@ -13,12 +14,15 @@ from ..env.replay import ReplayRadio
 from ..policies.llm import DEFAULT_ENV
 from .artifacts import digest, read_json, write_json
 from .plan import FALLBACK
-from .policy import POLICIES, Policy, make_tape
+from .policy import POLICIES, Policy, make_tape, model_card
 from .radio import Data
 
 
 def versions(bank):
-    return {n: p.identity for n, p in sorted(bank.profiles.items())}
+    return {
+        n: dict(identity=p.identity, card=model_card(p), val_source=p.val_source)
+        for n, p in sorted(bank.profiles.items())
+    }
 
 
 def initial_model(case, plan, bank):
@@ -43,8 +47,17 @@ def confirmed(session):
     return session.previous or session.active
 
 
+class BenchmarkSession(Session):
+    allow_proposals = True
+
+    def _shortlist(self, feasible, context):
+        if not self.allow_proposals:
+            return [], "station_last_window"
+        return super()._shortlist(feasible, context)
+
+
 def start_session(bank, case, initial, kind, policy):
-    session = Session(
+    session = BenchmarkSession(
         bank.profiles,
         FALLBACK,
         bank.profiles,
@@ -56,16 +69,22 @@ def start_session(bank, case, initial, kind, policy):
     return session
 
 
-def begin_window(session, case, visit, station, *, last):
+def begin_window(session, visit, station, step, *, last):
     # 末窗的新提案没有本站复核机会，已安排的复核不受此限制。
-    quota = session.spent_probes if last else case["quota"]
-    session.rules = replace(session.rules, probe_windows=quota)
-    return session.begin(
+    session.allow_proposals = not last
+    dropped_queue = last and bool(session.queue)
+    if dropped_queue:
+        session.queue.clear()
+    ticket = session.pending if step != station["drop_ack"] else None
+    window = session.begin(
         f"region-{visit}",
         station["cap"],
         station["pair"],
-        ack=session.pending if station["ack"] else None,
+        ack=ticket,
     )
+    if dropped_queue and window.purpose == "service" and window.reason == "hold":
+        window = session.open_window = replace(window, reason="station_last_window")
+    return window, asdict(ticket) if ticket else None
 
 
 def episode(bank, data, plan, case, kind, threshold, mask, tape):
@@ -80,13 +99,19 @@ def episode(bank, data, plan, case, kind, threshold, mask, tape):
         entry = confirmed(session)
         events = []
         for step, indices in enumerate(windows, 1):
-            w = begin_window(session, case, visit, station, last=step == len(windows))
+            w, ack = begin_window(session, visit, station, step, last=step == len(windows))
             if w.active is None:
                 raise ValueError("no feasible active version")
             clean, ids, delays, pos = data.get(region, indices)
             physical = replace(w, region=region)
             evidence, costs, _ = radio.measure(
-                physical, clean, ids, delays, pos, session.rules, delayed=station["stale"]
+                physical,
+                clean,
+                ids,
+                delays,
+                pos,
+                session.rules,
+                delayed=step == station["late_report"],
             )
             if (
                 costs["max_service_bits"] > station["cap"]
@@ -104,6 +129,8 @@ def episode(bank, data, plan, case, kind, threshold, mask, tape):
             events.append(
                 dict(
                     **asdict(w),
+                    ack=ack,
+                    prepared=asdict(session.pending) if session.pending else None,
                     decision=decision,
                     confirmed=confirmed(session),
                     **costs,
@@ -134,12 +161,29 @@ def episode(bank, data, plan, case, kind, threshold, mask, tape):
     )
 
 
-def run(plan_dir, bank, kind, out, *, threshold=0.5, label=None, trace=None, env=None, mask=False):
+def policy_threshold(kind, threshold, mask, suite):
+    if kind not in POLICIES or type(mask) is not bool:
+        raise ValueError("invalid policy or interval mask")
+    if mask and suite != "dev":
+        raise ValueError("interval masking is a development ablation")
+    if kind == "rule-hold":
+        threshold = 0.5 if threshold is None else threshold
+        if (
+            isinstance(threshold, bool)
+            or not isinstance(threshold, (float, int))
+            or not math.isfinite(threshold)
+            or threshold < 0
+        ):
+            raise ValueError("rule-hold requires a finite nonnegative threshold")
+    elif threshold is not None:
+        raise ValueError("--threshold is only used by rule-hold")
+    return threshold
+
+
+def run(plan_dir, bank, kind, out, *, threshold=None, label=None, trace=None, env=None, mask=False):
     out = Path(out)
     if out.exists():
         raise FileExistsError(out)
-    if kind not in POLICIES or not math.isfinite(threshold) or threshold < 0:
-        raise ValueError("invalid policy or threshold")
     if (trace is not None and not kind.startswith("llm-")) or (
         env is not None and kind != "llm-live"
     ):
@@ -150,10 +194,13 @@ def run(plan_dir, bank, kind, out, *, threshold=0.5, label=None, trace=None, env
     if kind == "llm-live" and trace.exists():
         raise FileExistsError(trace)
     plan = read_json(Path(plan_dir) / "plan.json")
+    threshold = policy_threshold(kind, threshold, mask, plan["suite"])
     pid = digest(plan)
     data = Data(plan, bank)
     vid = versions(bank)
-    tape = make_tape(kind, pid, vid, mask, trace, env or DEFAULT_ENV)
+    tape = make_tape(
+        kind, pid, vid, mask, trace, env or DEFAULT_ENV, development=plan["suite"] == "dev"
+    )
     start = time.monotonic()
     results = [episode(bank, data, plan, c, kind, threshold, mask, tape) for c in plan["cases"]]
     result = dict(
@@ -169,7 +216,11 @@ def run(plan_dir, bank, kind, out, *, threshold=0.5, label=None, trace=None, env
     )
     if tape:
         stored = tape.complete()
-        result.update(model=tape.model, trace_digest=digest(stored))
+        result.update(
+            model=tape.model,
+            trace_digest=digest(stored),
+            trace_path=os.path.relpath(trace.resolve(), out.resolve().parent),
+        )
         if kind == "llm-live":
             write_json(trace, stored)
     try:

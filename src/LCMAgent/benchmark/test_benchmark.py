@@ -19,10 +19,11 @@ from ..tests.test_llm import endpoint
 from .__main__ import main
 from .analysis import calibrate, compare, paired_interval
 from .artifacts import read_json
+from .metrics import area
 from .plan import EG4, FALLBACK, STRONG, WEAK, cases, far_enough, partition, prepare
 from .radio import beam_metrics
 from .runner import run
-from .scoring import area, score
+from .scoring import score
 
 
 class Benchmark(unittest.TestCase):
@@ -175,6 +176,14 @@ class Benchmark(unittest.TestCase):
             self.assertNotIn("dummy", txt)
             self.assertNotIn("parcel-0015", txt)
             self.assertIn("active_card", txt)
+            score(p, self.bank, [root / "live", root / "offline"], root / "verified-live-replay")
+            changed = deepcopy(online)
+            changed["cases"][0]["calls"][0]["latency_ms"] = 987654
+            from .artifacts import write_json
+
+            write_json(root / "doctored-llm", changed)
+            with self.assertRaisesRegex(ValueError, "LLM transcript"):
+                score(p, self.bank, [root / "doctored-llm"], root / "bad-score")
             runs = []
             for threshold in (0, 0.5, 1.0):
                 label = f"threshold-{threshold}"
@@ -183,6 +192,35 @@ class Benchmark(unittest.TestCase):
             score(p, self.bank, runs, root / "scores")
             c = calibrate(root / "scores", root / "cal")
             self.assertEqual(len(c["grid"]), 3)
+
+    def test_llm_timeout_cannot_be_relabeled_as_voluntary_hold(self):
+        from .artifacts import write_json
+
+        with tempfile.TemporaryDirectory() as d:
+            r = Path(d)
+            prepare(self.base, "dev", r / "plan", parcels=[15])
+            (r / ".env").write_text("base_url=http://127.0.0.1:1\nmodel=mock\napi_key=dummy\n")
+            with patch(
+                "src.LCMAgent.benchmark.policy.Tape._live_call",
+                return_value={"status": "policy_timeout", "candidates": [], "latency_ms": 60000},
+            ):
+                truth = run(
+                    r / "plan",
+                    self.bank,
+                    "llm-live",
+                    r / "online",
+                    env=r / ".env",
+                    trace=r / "trace",
+                )
+            replay = run(r / "plan", self.bank, "llm-replay", r / "replay", trace=r / "trace")
+            self.assertEqual(truth["cases"], replay["cases"])
+            ev = truth["cases"][0]["stations"][0]["events"][0]
+            self.assertEqual(ev["reason"], "policy_timeout")
+            ev["reason"] = "policy_hold"
+            truth["cases"][0]["calls"][0]["status"] = "hold"
+            write_json(r / "wrong", truth)
+            with self.assertRaisesRegex(ValueError, "LLM transcript"):
+                score(r / "plan", self.bank, [r / "wrong"], r / "score")
 
     def test_route_inherits_or_falls_back(self):
         from .radio import Data
@@ -281,6 +319,73 @@ class Benchmark(unittest.TestCase):
             far_enough(np.array([[24, 0], [25, 0]]), np.array([[0, 0]]), 25).tolist(), [False, True]
         )
 
+    def test_dev_only_options_and_replay_parcels(self):
+        from .runner import policy_threshold
+
+        with tempfile.TemporaryDirectory() as d:
+            r = Path(d)
+            (r / "parcels").mkdir()
+            shutil.copytree(self.side, r / "parcels/parcel-0002")
+            shutil.copyfile(self.base / "association.npz", r / "association.npz")
+            self.assertEqual(prepare(r, "dev", r / "plan", parcels=[2])["suite"], "dev")
+        with self.assertRaises(ValueError):
+            policy_threshold("hold", 0.5, False, "dev")
+        with self.assertRaises(ValueError):
+            policy_threshold("llm-replay", None, True, "route9")
+        self.assertIsNone(policy_threshold("llm-replay", None, True, "dev"))
+
+    def test_last_window_distinguishes_remaining_route_budget(self):
+        from .policy import Policy
+        from .runner import begin_window, start_session
+
+        policy = Policy("rule", self.bank.profiles, None, False, None)
+        session = start_session(self.bank, {"quota": 12}, WEAK, "rule", policy)
+        station = {"cap": 9000, "pair": 18000, "drop_ack": None}
+        event, _ = begin_window(session, 1, station, 1, last=True)
+        self.assertEqual(event.reason, "station_last_window")
+        self.assertIsNone(event.peer)
+        self.assertEqual(session.rules.probe_windows, 12)
+        self.assertEqual(session.spent_probes, 0)
+
+    def test_formal_plans_from_metadata_only(self):
+        from .plan import MAIN
+
+        with tempfile.TemporaryDirectory() as d:
+            r = Path(d)
+            np.savez(r / "association.npz", frequencies_hz=self.grid)
+            uid = 0
+            for i, k in enumerate(MAIN):
+                # 20 块取 5 块作 D：18 个地块各 60 点，其余两个各 75 点。
+                per_cell = 12 if i < 18 else 15
+                xy = np.array(
+                    [
+                        (25 * x + (j % 3) * 5 + 2.5, 25 * y + (j // 3) * 5 + 2.5, 1.5)
+                        for x in range(5)
+                        for y in range(4)
+                        for j in range(per_cell)
+                    ]
+                )
+                parcel = r / f"parcels/parcel-{k:04d}"
+                parcel.mkdir(parents=True)
+                np.savez(
+                    parcel / "ue.npz",
+                    ue_indices=np.arange(uid, uid + len(xy)),
+                    feedback_usable=np.ones(len(xy), bool),
+                    ue_positions_m=xy,
+                    tau_ref_s=np.zeros(len(xy)),
+                )
+                uid += len(xy)
+            for suite, count in (("controlled", 60), ("route9", 6), ("route20", 1)):
+                plan = prepare(r, suite, r / suite)
+                self.assertEqual(len(plan["cases"]), count)
+                ds = read_json(r / suite / "private.json")["rows"]
+                for name, split in plan["parcels"].items():
+                    rows = [i for w in split["windows"] for i in w]
+                    self.assertEqual(len(set(rows)), 48)
+                    self.assertTrue(set(ds[name]).isdisjoint(rows))
+                if suite != "route9":
+                    self.assertEqual(sum(len(rows) for rows in ds.values()), 1230)
+
     def test_full_band_and_pairing(self):
         h = np.zeros((2, 32, 64), dtype=np.complex64)
         h[:, 0] = 1
@@ -293,10 +398,10 @@ class Benchmark(unittest.TestCase):
         np.testing.assert_allclose(v["error"] / v["energy"], 1)
         keep = np.ones(2, dtype=bool)
         v["u64"] = np.array([0.0, 0.97])
-        mixed = area(v, {"u64": np.array([0.0, 1.0])}, keep)
+        mixed = area(v, {"u64": np.array([0.0, 1.0]), "u8": np.zeros(2)}, keep)
         self.assertEqual((mixed["harmed"], mixed["harmed_over_2pct"]), (1, 1))
         self.assertAlmostEqual(mixed["gain_pct"], -3.0)
-        zero = area(v, {"u64": np.zeros(2)}, keep)
+        zero = area(v, {"u64": np.zeros(2), "u8": np.zeros(2)}, keep)
         self.assertIsNone(zero["gain_pct"])
         self.assertAlmostEqual(zero["gain_absolute"], 0.485)
         summary = paired_interval([[None, 1, 0, 1], [0, 1, 0, 1]], 42)

@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 
 from .artifacts import digest, file_digest, read_json, write_json
-from .scoring import average, relative_gain
+from .metrics import average, relative_gain, totals
 
 
 def load_scores(directory):
@@ -14,52 +14,6 @@ def load_scores(directory):
     result = read_json(path / "scores.json")
     if file_digest(path / "positions.jsonl") != result["positions_sha256"]:
         raise ValueError("incomplete scoring package")
-    return result
-
-
-def totals(stations):
-    keys = (
-        "service_bits",
-        "shadow_bits",
-        "pilot_symbols",
-        "validations",
-        "confirms",
-        "rollbacks",
-        "forced",
-        "switchbacks",
-    )
-    result = {k: sum(t[k] for t in stations) for k in keys}
-    scored = [t for t in stations if t["D"]["n"]]
-    filt = [t for t in scored if t["D25"]["adequate"]]
-    calls = [c for t in stations for c in t["calls"]]
-    latency = [c["latency_ms"] for c in calls if "latency_ms" in c]
-    tokens = [c["usage"]["total_tokens"] for c in calls if "total_tokens" in c.get("usage", {})]
-    first = defaultdict(list)
-    for t in stations:
-        if t["calls"] and t["calls"][0]["window"] == 1:
-            c = t["calls"][0]
-            first[c["request"]].append((c["status"], tuple(c["candidates"])))
-    repeats = [v for v in first.values() if len(v) > 1]
-    result.update(
-        first_repeated_inputs=len(repeats),
-        first_consistent_inputs=sum(len(set(v)) == 1 for v in repeats),
-        followup_calls=sum(c["attempt"] > 1 for c in calls),
-        stations=len(stations),
-        scored=len(scored),
-        adequate25=len(filt),
-        service_u64=average([t["service_u64"] for t in stations]),
-        u64=average([t["D"]["u64"] for t in scored]),
-        u64_25=average([t["D25"]["u64"] for t in filt]),
-        calls=len(calls),
-        call_status=dict(Counter(c["status"] for c in calls)),
-        tokens=sum(tokens) if tokens else None,
-        calls_reporting_tokens=len(tokens),
-        latency_ms_p50_p95=np.percentile(latency, [50, 95]).tolist() if latency else None,
-        opportunities=sum(t["opportunity"] for t in scored),
-        missed=sum(t["missed"] for t in scored),
-        harmful=sum(t["harmful"] for t in scored),
-        confirmed_stations=sum(t["confirms"] > 0 for t in scored),
-    )
     return result
 
 
@@ -164,10 +118,7 @@ def compare(scores, left, right, out):
         intervals=intervals,
         routes=routes,
         paired=details,
-        totals={
-            label: totals([t for c in s["runs"][label]["cases"] for t in c["stations"]])
-            for label in (left, right)
-        },
+        by_condition_or_route={label: s["runs"][label]["by_condition"] for label in (left, right)},
     )
     write_json(out, result)
     return result
@@ -223,6 +174,10 @@ def calibrate(scores, out):
         eligible=sorted(eligible),
         grid=grid,
         precision=audits,
+        loss_vs_best_pct={
+            t: {n: -relative_gain(g[n]["u64"], best[n]) if best[n] > 0 else None for n in "ABC"}
+            for t, g in grid.items()
+        },
     )
     write_json(out, result)
     return result

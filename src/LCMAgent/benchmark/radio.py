@@ -1,5 +1,7 @@
 """按冻结行号读入 CSI。评分器的宽带真值不写入策略上下文。"""
 
+import hashlib
+from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
@@ -30,8 +32,12 @@ class Data:
                 raise ValueError("UE metadata changed")
             ids, valid, pos, delays = metadata(root / "ue.npz")
             st = (root / "csi.npy").stat()
-            self.fingerprints[name] = [st.st_size, st.st_mtime_ns]
             csi = _open_csi(root / "csi.npy", (len(ids), 2, NT, NC), root)
+            online_rows = [i for window in part["windows"] for i in window]
+            self.fingerprints[name] = dict(
+                size=st.st_size,
+                online_sha256=hashlib.sha256(csi[online_rows].tobytes()).hexdigest(),
+            )
             self.files[name] = (ids, valid, pos, delays, csi)
 
     def get(self, name, rows):
@@ -57,8 +63,8 @@ class Data:
 
 def beam_metrics(h, decoded, physical, bits):
     beams = beam_from_csi(decoded)
-    power = np.abs(np.sum(h * beams, axis=1)) ** 2
-    utility = np.log2(1 + power / 0.1)
+    power = np.abs(np.sum(h * beams, axis=1, dtype=np.complex128)) ** 2
+    utility = np.log1p(power / 0.1) / np.log(2.0)
     return dict(
         u64=utility.mean(axis=1).astype(float),
         u8=utility[:, ::8].mean(axis=1).astype(float),
@@ -74,9 +80,11 @@ class Judge:
         self.grid = np.array(bank.frequency_grid_hz)
         self.data = data
         self.seed = seed
+        # 所有策略与候选共享同一冻结观测。缓存按位置批次有限保留。
+        self.prepared = lru_cache(maxsize=64)(self._prepare)
 
-    def batch(self, name, model, rows, opportunity):
-        clean, ids, delays, _ = self.data.get(name, rows)
+    def _prepare(self, name, rows, opportunity):
+        clean, ids, delays, _ = self.data.get(name, list(rows))
         restore = np.exp(-2j * np.pi * delays[:, None, None] * self.grid).astype(np.complex64)
         h = (clean[:, 0] + 1j * clean[:, 1]) * restore
         noise = np.stack(
@@ -95,11 +103,13 @@ class Judge:
         )
         align = np.exp(2j * np.pi * delay[:, None, None] * self.grid).astype(np.complex64)
         x = measured / rms * align
+        return torch.from_numpy(np.stack((x.real, x.imag), axis=1)), h, rms, align.conj()
+
+    def batch(self, name, model, rows, opportunity):
+        x, h, rms, unalign = self.prepared(name, tuple(rows), opportunity)
         window = Window(1, name, model, 1, None, "service", "hold", "none")
-        decoded, bits, _ = self.radio.report(
-            model, window, torch.from_numpy(np.stack((x.real, x.imag), axis=1))
-        )
-        return beam_metrics(h, decoded, decoded * rms * align.conj(), bits)
+        decoded, bits, _ = self.radio.report(model, window, x)
+        return beam_metrics(h, decoded, decoded * rms * unalign, bits)
 
     def evaluate(self, name, model, rows, opportunity):
         chunks = [

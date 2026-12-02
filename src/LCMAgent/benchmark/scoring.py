@@ -1,7 +1,7 @@
 """评分在所有指定轨迹结算后统一运行。每个模型的私有 D 逐点结果只计算一次。"""
 
+import hashlib
 import json
-import math
 from functools import lru_cache
 from pathlib import Path
 
@@ -9,42 +9,9 @@ import numpy as np
 
 from .artifacts import digest, file_digest, output_dir, read_json, write_json
 from .audit import audit, paired_measurements
+from .metrics import area, average, relative_gain, totals
 from .plan import FALLBACK, far_enough
 from .radio import Data, Judge
-
-
-def average(values):
-    return float(np.mean(values)) if len(values) else None
-
-
-def relative_gain(value, reference):
-    return 100 * (value / reference - 1) if reference > 0 else None
-
-
-def area(out, baseline, mask):
-    n = int(mask.sum())
-    if not n:
-        return dict(n=0)
-    u = out["u64"][mask]
-    ref = baseline["u64"][mask]
-    errors = out["error"][mask].sum()
-    energy = out["energy"][mask].sum()
-    return dict(
-        n=n,
-        u64=average(u),
-        u8=average(out["u8"][mask]),
-        baseline=average(ref),
-        gain_pct=relative_gain(average(u), average(ref)),
-        gain_absolute=average(u - ref),
-        error=float(errors),
-        energy=float(energy),
-        nmse_db=float(10 * np.log10(errors / energy)) if errors else None,
-        p5=float(np.percentile(u, 5)),
-        worst10=average(np.sort(u)[: math.ceil(n / 10)]),
-        harmed=int((u < ref).sum()),
-        harmed_over_2pct=int((u < 0.98 * ref).sum()),
-        bits_per_report=average(out["bits"][mask]),
-    )
 
 
 def score(plan_dir, bank, files, out):
@@ -55,6 +22,7 @@ def score(plan_dir, bank, files, out):
     drows = sealed["rows"]
     if sealed["plan"] != pid or digest(drows) != plan["private_digest"]:
         raise ValueError("wrong private split")
+    files = list(files)
     runs = [read_json(f) for f in files]
     labels = [r["label"] for r in runs]
     if not labels or len(labels) != len(set(labels)):
@@ -62,8 +30,10 @@ def score(plan_dir, bank, files, out):
     data = Data(plan, bank)
     judge = Judge(bank, data, plan["seed"])
     measure = paired_measurements(plan, bank, data)
-    for r in runs:
-        audit(plan, bank, data, r, measure)
+    for r, f in zip(runs, files, strict=True):
+        audit(plan, bank, data, r, measure, Path(f))
+    if set(drows) != set(plan["parcels"]):
+        raise ValueError("incomplete private parcel list")
     for name, part in plan["parcels"].items():
         online = [i for w in part["windows"] for i in w]
         dr = drows[name]
@@ -75,6 +45,7 @@ def score(plan_dir, bank, files, out):
         seed=plan["seed"],
         versions=runs[0]["versions"],
         inputs=data.fingerprints,
+        private_inputs={},
         runs={},
     )
     with (
@@ -86,12 +57,24 @@ def score(plan_dir, bank, files, out):
         def private(region, model):
             rows = drows[region]
             metrics = judge.evaluate(region, model, rows, "D")
-            ids = data.files[region][0][rows]
+            if region not in result["private_inputs"]:
+                clean, ids, _, _ = data.get(region, rows)
+                result["private_inputs"][region] = hashlib.sha256(clean.tobytes()).hexdigest()
+            else:
+                ids = data.files[region][0][rows]
             for j, uid in enumerate(ids):
                 record = {k: v[j].item() for k, v in metrics.items()}
                 stream.write(
                     json.dumps(
-                        dict(parcel=region, ue=int(uid), model=model, **record), allow_nan=False
+                        dict(
+                            parcel=region,
+                            ue=int(uid),
+                            local_row=rows[j],
+                            model=model,
+                            version=bank.profiles[model].identity,
+                            **record,
+                        ),
+                        allow_nan=False,
                     )
                     + "\n"
                 )
@@ -108,7 +91,7 @@ def score(plan_dir, bank, files, out):
                 raise ValueError("unexpected shadow bill for a service-only window")
             if (e["service_bits"], e["max_service_bits"]) != (int(own.sum()), int(own.max())):
                 raise ValueError("recorded bill differs from re-encoded reports")
-            return average(actual["u64"])
+            return actual
 
         for r in runs:
             report = []
@@ -148,6 +131,17 @@ def score(plan_dir, bank, files, out):
                     calls = [
                         c for c in case["calls"] if ev[0]["index"] <= c["window"] <= ev[-1]["index"]
                     ]
+                    event_by_window = {e["index"]: e for e in ev}
+                    calls = [
+                        dict(
+                            c,
+                            cost={
+                                k: event_by_window[c["window"]][k]
+                                for k in ("service_bits", "shadow_bits", "pilot_symbols")
+                            },
+                        )
+                        for c in calls
+                    ]
                     cost = {
                         k: sum(e[k] for e in ev)
                         for k in (
@@ -157,6 +151,9 @@ def score(plan_dir, bank, files, out):
                             "stale_reports_dropped",
                         )
                     }
+                    observed_service = [verified_service(region, j, e) for j, e in enumerate(ev)]
+                    ac_error = sum(float(s["error"].sum()) for s in observed_service)
+                    ac_energy = sum(float(s["energy"].sum()) for s in observed_service)
                     stat = dict(
                         parcel=region,
                         condition=case["condition"],
@@ -171,9 +168,15 @@ def score(plan_dir, bank, files, out):
                         forced=int(force),
                         switchbacks=back,
                         calls=calls,
-                        service_u64=average(
-                            [verified_service(region, j, e) for j, e in enumerate(ev)]
-                        ),
+                        windows=len(ev),
+                        service_reports=sum(len(s["u64"]) for s in observed_service),
+                        service_u64=average(np.concatenate([s["u64"] for s in observed_service])),
+                        service_u8=average(np.concatenate([s["u8"] for s in observed_service])),
+                        service_error=ac_error,
+                        service_energy=ac_energy,
+                        rejections=sum(e["decision"] == "reject" for e in ev),
+                        inconclusive=sum(e["decision"] == "inconclusive" for e in ev),
+                        llm=r["policy"].startswith("llm-"),
                         first_probe=next(
                             (
                                 {k: e.get(k) for k in ("low", "high", "spatial_blocks", "decision")}
@@ -202,23 +205,42 @@ def score(plan_dir, bank, files, out):
                         departing = private(region, last)
                         xy = data.positions(region, dr)
                         keep = far_enough(xy, observed, 25)
-                        full = area(departing, baseline, np.ones(len(dr), dtype=bool))
-                        sparse = area(departing, baseline, keep)
+                        full = area(
+                            departing,
+                            baseline,
+                            np.ones(len(dr), dtype=bool),
+                            same_model=last == entry,
+                        )
+                        sparse = area(departing, baseline, keep, same_model=last == entry)
                         nblocks = len(np.unique(np.floor(xy[keep] / 25), axis=0))
-                        sparse.update(blocks=nblocks, adequate=sparse["n"] >= 16 and nblocks >= 4)
+                        sparse.update(
+                            blocks=nblocks,
+                            total=len(dr),
+                            adequate=sparse["n"] >= 16 and nblocks >= 4,
+                            min_cross_distance_m=min(
+                                (
+                                    float(np.min(np.linalg.norm(observed - p, axis=1)))
+                                    for p in xy[keep]
+                                ),
+                                default=None,
+                            ),
+                        )
                         us = {m: average(private(region, m)["u64"]) for m in [entry] + peers}
                         prior = peers[0] if peers else None
                         opportunity = bool(prior and us[prior] > 1.02 * us[entry])
                         oracle = min(us, key=lambda m: (-us[m], m))
                         pre = single[0].name
+                        hold_u64 = average(private(region, hold)["u64"])
                         stat.update(
                             D=full,
                             D25=sparse,
-                            hold_u64=average(private(region, hold)["u64"]),
+                            hold_u64=hold_u64,
+                            gain_vs_common_hold_pct=relative_gain(full["u64"], hold_u64),
                             preinstalled=pre,
                             preinstalled_u64=average(private(region, pre)["u64"]),
                             preinstalled_bits=average(private(region, pre)["bits"]),
                             reference=prior,
+                            reference_u64=us.get(prior),
                             oracle=oracle,
                             oracle_u64=us[oracle],
                             opportunity=int(opportunity),
@@ -244,6 +266,14 @@ def score(plan_dir, bank, files, out):
                         stations=stations,
                     )
                 )
+            stations_by_condition = {}
+            for case in report:
+                key = case["condition"] if plan["suite"] in ("controlled", "dev") else case["id"]
+                stations_by_condition.setdefault(key, []).extend(case["stations"])
+                if plan["suite"] in ("controlled", "dev") and key == "B":
+                    stations_by_condition.setdefault(f"B/{case['initial']}", []).extend(
+                        case["stations"]
+                    )
             result["runs"][r["label"]] = dict(
                 run_digest=digest(r),
                 policy=r["policy"],
@@ -251,6 +281,9 @@ def score(plan_dir, bank, files, out):
                 mask_intervals=r["mask_intervals"],
                 model=r.get("model"),
                 cases=report,
+                by_condition={
+                    name: totals(stations) for name, stations in stations_by_condition.items()
+                },
             )
         stream.flush()
         result["positions_sha256"] = file_digest(stage / "positions.jsonl")

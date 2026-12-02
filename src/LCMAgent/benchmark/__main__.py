@@ -25,7 +25,7 @@ def main(argv=None):
     prep.add_argument("--parcels", help="开发子集，例 0015,0050")
     online = commands.add_parser("run", help="执行一套策略，不读私有 D")
     online.add_argument("--policy", choices=POLICIES, required=True)
-    online.add_argument("--threshold", type=float, default=0.5)
+    online.add_argument("--threshold", type=float, help="rule-hold 的 NMSE 先验差，默认 0.5 dB")
     online.add_argument("--label")
     online.add_argument("--env-file", type=Path)
     online.add_argument("--trace", type=Path)
@@ -71,7 +71,7 @@ def main(argv=None):
             calibrate(a.scores, a.out)
         print(a.out)
         return 0
-    except (OSError, ValueError, KeyError, RuntimeError, TypeError) as error:
+    except (OSError, ValueError, KeyError, RuntimeError, TypeError, ArithmeticError) as error:
         print(f"benchmark: {error}", file=sys.stderr)
         return 2
 

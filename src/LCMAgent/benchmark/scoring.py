@@ -8,13 +8,17 @@ from pathlib import Path
 import numpy as np
 
 from .artifacts import digest, file_digest, output_dir, read_json, write_json
+from .audit import audit, paired_measurements
 from .plan import FALLBACK, far_enough
 from .radio import Data, Judge
-from .runner import initial_model, versions
 
 
 def average(values):
     return float(np.mean(values)) if len(values) else None
+
+
+def relative_gain(value, reference):
+    return 100 * (value / reference - 1) if reference > 0 else None
 
 
 def area(out, baseline, mask):
@@ -25,75 +29,22 @@ def area(out, baseline, mask):
     ref = baseline["u64"][mask]
     errors = out["error"][mask].sum()
     energy = out["energy"][mask].sum()
-    if np.any(ref <= 0):
-        raise ValueError("invalid reference utility")
-    drop = u / ref - 1
     return dict(
         n=n,
         u64=average(u),
         u8=average(out["u8"][mask]),
         baseline=average(ref),
-        gain_pct=float(100 * (u.mean() / ref.mean() - 1)),
+        gain_pct=relative_gain(average(u), average(ref)),
+        gain_absolute=average(u - ref),
         error=float(errors),
         energy=float(energy),
         nmse_db=float(10 * np.log10(errors / energy)) if errors else None,
         p5=float(np.percentile(u, 5)),
         worst10=average(np.sort(u)[: math.ceil(n / 10)]),
-        harmed=int((drop < 0).sum()),
-        harmed_over_2pct=int((drop < -0.02).sum()),
+        harmed=int((u < ref).sum()),
+        harmed_over_2pct=int((u < 0.98 * ref).sum()),
         bits_per_report=average(out["bits"][mask]),
     )
-
-
-def audit(plan, bank, data, run):
-    if (
-        run["plan"] != digest(plan)
-        or run["versions"] != versions(bank)
-        or run["inputs"] != data.fingerprints
-        or [r["id"] for r in run["cases"]] != [c["id"] for c in plan["cases"]]
-    ):
-        raise ValueError("run does not match complete plan, inputs or bank")
-    for c, r in zip(plan["cases"], run["cases"], strict=True):
-        active = initial_model(c, plan, bank)
-        counter = 0
-        index = 0
-        if r["initial"] != active or r["condition"] != c["condition"]:
-            raise ValueError("wrong case start")
-        for s, t in zip(c["stations"], r["stations"], strict=True):
-            n = len(plan["parcels"][s["parcel"]]["windows"])
-            if (
-                t["parcel"] != s["parcel"]
-                or t["entry"] != active
-                or t["cap"] != s["cap"]
-                or t["pair"] != s["pair"]
-                or len(t["events"]) != n
-            ):
-                raise ValueError("incomplete station")
-            ev = t["events"]
-            if ev[0]["active"] != (
-                active if bank.profiles[active].max_bits <= s["cap"] else FALLBACK
-            ):
-                raise ValueError("station entry did not preserve feasible confirmed profile")
-            if t["active"] != ev[0]["active"]:
-                raise ValueError("wrong service start")
-            for e in ev:
-                index += 1
-                if (
-                    e["index"] != index
-                    or e["max_service_bits"] > s["cap"]
-                    or e["max_pair_bits"] > s["pair"]
-                    or e["active"] not in bank.profiles
-                ):
-                    raise ValueError("invalid window")
-                counter += int(e["peer"] is not None)
-            if (
-                ev[-1]["purpose"] == "validate"
-                or t["exit"] != ev[-1]["confirmed"]
-                or sum(e["purpose"] == "validate" for e in ev) > 2
-                or counter > c["quota"]
-            ):
-                raise ValueError("unsettled or over-budget station")
-            active = t["exit"]
 
 
 def score(plan_dir, bank, files, out):
@@ -110,14 +61,22 @@ def score(plan_dir, bank, files, out):
         raise ValueError("provide distinct run labels")
     data = Data(plan, bank)
     judge = Judge(bank, data, plan["seed"])
+    measure = paired_measurements(plan, bank, data)
     for r in runs:
-        audit(plan, bank, data, r)
+        audit(plan, bank, data, r, measure)
     for name, part in plan["parcels"].items():
         online = [i for w in part["windows"] for i in w]
         dr = drows[name]
         if len(set(online + dr)) != len(online) + len(dr):
             raise ValueError("online/private overlap")
-    result = dict(plan=pid, suite=plan["suite"], seed=plan["seed"], runs={})
+    result = dict(
+        plan=pid,
+        suite=plan["suite"],
+        seed=plan["seed"],
+        versions=runs[0]["versions"],
+        inputs=data.fingerprints,
+        runs={},
+    )
     with (
         output_dir(out) as stage,
         (stage / "positions.jsonl").open("x", encoding="utf-8") as stream,
@@ -139,12 +98,17 @@ def score(plan_dir, bank, files, out):
             return metrics
 
         @lru_cache(maxsize=2048)
-        def service(region, step, model, index):
-            return average(
-                judge.evaluate(region, model, plan["parcels"][region]["windows"][step], index)[
-                    "u64"
-                ]
-            )
+        def online(region, step, model, index):
+            return judge.evaluate(region, model, plan["parcels"][region]["windows"][step], index)
+
+        def verified_service(region, step, e):
+            actual = online(region, step, e["active"], e["index"])
+            own = actual["bits"]
+            if not e["peer"] and (e["shadow_bits"] or e["max_pair_bits"]):
+                raise ValueError("unexpected shadow bill for a service-only window")
+            if (e["service_bits"], e["max_service_bits"]) != (int(own.sum()), int(own.max())):
+                raise ValueError("recorded bill differs from re-encoded reports")
+            return average(actual["u64"])
 
         for r in runs:
             report = []
@@ -208,7 +172,7 @@ def score(plan_dir, bank, files, out):
                         switchbacks=back,
                         calls=calls,
                         service_u64=average(
-                            [service(region, j, e["active"], e["index"]) for j, e in enumerate(ev)]
+                            [verified_service(region, j, e) for j, e in enumerate(ev)]
                         ),
                         first_probe=next(
                             (
@@ -244,7 +208,7 @@ def score(plan_dir, bank, files, out):
                         sparse.update(blocks=nblocks, adequate=sparse["n"] >= 16 and nblocks >= 4)
                         us = {m: average(private(region, m)["u64"]) for m in [entry] + peers}
                         prior = peers[0] if peers else None
-                        opportunity = bool(prior and us[prior] / us[entry] > 1.02)
+                        opportunity = bool(prior and us[prior] > 1.02 * us[entry])
                         oracle = min(us, key=lambda m: (-us[m], m))
                         pre = single[0].name
                         stat.update(
@@ -258,8 +222,10 @@ def score(plan_dir, bank, files, out):
                             oracle=oracle,
                             oracle_u64=us[oracle],
                             opportunity=int(opportunity),
-                            missed=int(opportunity and full["gain_pct"] <= 2),
-                            harmful=int(stat["confirms"] > 0 and full["gain_pct"] < -2),
+                            missed=int(opportunity and full["u64"] <= 1.02 * full["baseline"]),
+                            harmful=int(
+                                stat["confirms"] > 0 and full["u64"] < 0.98 * full["baseline"]
+                            ),
                             continued_bits={
                                 str(n): stat["service_bits"]
                                 + stat["shadow_bits"]
@@ -279,6 +245,7 @@ def score(plan_dir, bank, files, out):
                     )
                 )
             result["runs"][r["label"]] = dict(
+                run_digest=digest(r),
                 policy=r["policy"],
                 threshold=r["threshold"],
                 mask_intervals=r["mask_intervals"],

@@ -43,19 +43,35 @@ def confirmed(session):
     return session.previous or session.active
 
 
-def episode(bank, data, plan, case, kind, threshold, mask, tape):
-    policy = Policy(kind, bank.profiles, threshold, mask, tape)
-    base = Rules(probe_windows=case["quota"])
+def start_session(bank, case, initial, kind, policy):
     session = Session(
         bank.profiles,
         FALLBACK,
         bank.profiles,
-        base,
+        Rules(probe_windows=case["quota"]),
         policy=policy,
         adaptive=kind not in ("hold", "rule"),
     )
-    initial = initial_model(case, plan, bank)
     session._activate(initial)
+    return session
+
+
+def begin_window(session, case, visit, station, *, last):
+    # 末窗的新提案没有本站复核机会，已安排的复核不受此限制。
+    quota = session.spent_probes if last else case["quota"]
+    session.rules = replace(session.rules, probe_windows=quota)
+    return session.begin(
+        f"region-{visit}",
+        station["cap"],
+        station["pair"],
+        ack=session.pending if station["ack"] else None,
+    )
+
+
+def episode(bank, data, plan, case, kind, threshold, mask, tape):
+    policy = Policy(kind, bank.profiles, threshold, mask, tape)
+    initial = initial_model(case, plan, bank)
+    session = start_session(bank, case, initial, kind, policy)
     radio = ReplayRadio(bank, plan["seed"], 0.01, 0.1)
     results = []
     for visit, station in enumerate(case["stations"], 1):
@@ -64,17 +80,7 @@ def episode(bank, data, plan, case, kind, threshold, mask, tape):
         entry = confirmed(session)
         events = []
         for step, indices in enumerate(windows, 1):
-            # 下一站会使 pending 过期；末窗仅服务或复核。显式限制也约束固定短名单队列。
-            limit = case["quota"]
-            if step == len(windows):
-                limit = session.spent_probes
-            session.rules = replace(base, probe_windows=limit)
-            w = session.begin(
-                f"region-{visit}",
-                station["cap"],
-                station["pair"],
-                ack=session.pending if station["ack"] else None,
-            )
+            w = begin_window(session, case, visit, station, last=step == len(windows))
             if w.active is None:
                 raise ValueError("no feasible active version")
             clean, ids, delays, pos = data.get(region, indices)

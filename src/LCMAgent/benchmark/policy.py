@@ -22,6 +22,16 @@ def model_card(profile):
     )
 
 
+def public_request(context, candidates, profiles, mask):
+    observations = context.history
+    if mask:
+        observations = tuple(replace(h, gain_low=None, gain_high=None) for h in observations)
+    ctx = asdict(context)
+    ctx["history"] = [asdict(h) for h in observations]
+    ctx["active_card"] = model_card(profiles[context.active])
+    return dict(context=ctx, candidates=[asdict(c) for c in candidates])
+
+
 class Tape(LLMPolicy):
     """复用原 LLM 的有界等待和 HTTP 校验，仅更换 benchmark 的公开请求和录制结构。"""
 
@@ -68,16 +78,9 @@ class Policy:
         self.calls = []
 
     def shortlist(self, context, candidates):
-        if self.mask:
-            context = replace(
-                context,
-                history=tuple(replace(h, gain_low=None, gain_high=None) for h in context.history),
-            )
-        active = model_card(self.profiles[context.active])
-        ctx = asdict(context)
-        ctx["history"] = [asdict(h) for h in context.history]
-        ctx["active_card"] = active
-        public = dict(context=ctx, candidates=[asdict(c) for c in candidates])
+        public = public_request(context, candidates, self.profiles, self.mask)
+        ctx = public["context"]
+        active = ctx["active_card"]
         log = dict(
             window=context.window,
             request=digest(public),

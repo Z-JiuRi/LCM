@@ -5,8 +5,8 @@ from pathlib import Path
 
 import numpy as np
 
-from .artifacts import file_digest, read_json, write_json
-from .scoring import average
+from .artifacts import digest, file_digest, read_json, write_json
+from .scoring import average, relative_gain
 
 
 def load_scores(directory):
@@ -67,33 +67,30 @@ def paired_interval(pairs, seed):
     if not pairs:
         return {"clusters": 0}
     a = np.array(pairs, dtype=float)
-    if len(a) == 1:
-        return dict(
-            clusters=1,
-            utility_diff_pct=float(a[0, 0]),
-            shadow_bit_diff=float(a[0, 1]),
-            utility_ci=None,
-            shadow_bit_ci=None,
-            verdict="insufficient_clusters",
-        )
-    rng = np.random.default_rng(seed)
-    draw = rng.integers(len(a), size=(10000, len(a)))
-    estimates = a[draw, :2].mean(1)
-    interval = np.percentile(estimates, [2.5, 97.5], axis=0).T.tolist()
-    quality, cost = interval
-    verdict = "undetermined"
-    if quality[0] > -0.5 and cost[1] < 0:
-        verdict = "quality_noninferior_less_shadow"
-    elif np.all(a[:, 2:] == 0) and quality[0] >= -0.5 and quality[1] <= 0.5:
-        verdict = "equivalent_at_zero_probes"
-    return dict(
+    quality_defined = np.isfinite(a[:, 0]).all()
+    result = dict(
         clusters=len(a),
-        utility_diff_pct=average(a[:, 0]),
+        utility_diff_pct=average(a[:, 0]) if quality_defined else None,
         shadow_bit_diff=average(a[:, 1]),
-        utility_ci=quality,
-        shadow_bit_ci=cost,
-        verdict=verdict,
+        utility_ci=None,
+        shadow_bit_ci=None,
+        verdict="insufficient_clusters" if len(a) == 1 else "undetermined",
     )
+    if len(a) > 1:
+        rng = np.random.default_rng(seed)
+        draw = rng.integers(len(a), size=(10000, len(a)))
+        cost = np.percentile(a[draw, 1].mean(1), [2.5, 97.5]).tolist()
+        result["shadow_bit_ci"] = cost
+        if quality_defined:
+            quality = np.percentile(a[draw, 0].mean(1), [2.5, 97.5]).tolist()
+            result["utility_ci"] = quality
+            if quality[0] > -0.5 and cost[1] < 0:
+                result["verdict"] = "quality_noninferior_less_shadow"
+            elif np.all(a[:, 2:] == 0) and quality[0] >= -0.5 and quality[1] <= 0.5:
+                result["verdict"] = "equivalent_at_zero_probes"
+    if not quality_defined:
+        result["verdict"] = "undefined_reference_utility"
+    return result
 
 
 def compare(scores, left, right, out):
@@ -116,7 +113,7 @@ def compare(scores, left, right, out):
             if not m["D"]["n"]:
                 continue
             pair = [
-                100 * (m["D"]["u64"] / n["D"]["u64"] - 1),
+                relative_gain(m["D"]["u64"], n["D"]["u64"]),
                 m["shadow_bits"] - n["shadow_bits"],
                 m["validations"],
                 n["validations"],
@@ -127,6 +124,7 @@ def compare(scores, left, right, out):
                     visit=i + 1,
                     parcel=m["parcel"],
                     diff_pct=pair[0],
+                    diff_absolute=m["D"]["u64"] - n["D"]["u64"],
                     shadow_bit_diff=pair[1],
                 )
             )
@@ -156,9 +154,10 @@ def compare(scores, left, right, out):
         if not by_region or any(len(v) != 3 for v in by_region.values()):
             raise ValueError("incomplete A/B/C paired blocks")
         intervals["ABC"] = paired_interval(
-            [np.mean(v, axis=0) for v in by_region.values()], s["seed"]
+            [np.asarray(v, dtype=float).mean(axis=0) for v in by_region.values()], s["seed"]
         )
     result = dict(
+        scores_digest=digest(s),
         plan=s["plan"],
         left=left,
         right=right,
@@ -218,7 +217,12 @@ def calibrate(scores, out):
         else None
     )
     result = dict(
-        plan=s["plan"], selected=choice, eligible=sorted(eligible), grid=grid, precision=audits
+        scores_digest=digest(s),
+        plan=s["plan"],
+        selected=choice,
+        eligible=sorted(eligible),
+        grid=grid,
+        precision=audits,
     )
     write_json(out, result)
     return result

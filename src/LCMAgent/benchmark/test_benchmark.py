@@ -1,8 +1,10 @@
 """合成验证经过真实模型的 UE encode_feedback / BS decode_feedback。"""
 
 import json
+import shutil
 import tempfile
 import unittest
+from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -20,7 +22,7 @@ from .artifacts import read_json
 from .plan import EG4, FALLBACK, STRONG, WEAK, cases, far_enough, partition, prepare
 from .radio import beam_metrics
 from .runner import run
-from .scoring import score
+from .scoring import area, score
 
 
 class Benchmark(unittest.TestCase):
@@ -203,6 +205,62 @@ class Benchmark(unittest.TestCase):
                 all(t["events"][-1]["purpose"] != "validate" for t in result["stations"])
             )
 
+    def test_semantic_audit_rejects_impossible_deploy_and_underbilling(self):
+        from .artifacts import write_json
+
+        with tempfile.TemporaryDirectory() as d:
+            r = Path(d)
+            prepare(self.base, "dev", r / "plan", parcels=[15])
+            original = run(r / "plan", self.bank, "hold", r / "valid")
+            illegal = deepcopy(original)
+            station = illegal["cases"][0]["stations"][0]
+            station["exit"] = station["events"][-1]["confirmed"] = EG4
+            underbilled = deepcopy(original)
+            underbilled["cases"][0]["stations"][0]["events"][0]["service_bits"] -= 1
+            for label, log in [("unconfirmed", illegal), ("billing", underbilled)]:
+                with self.subTest(label=label):
+                    write_json(r / label, log)
+                    with self.assertRaises(ValueError):
+                        score(r / "plan", self.bank, [r / label], r / (label + "-score"))
+                    self.assertFalse((r / (label + "-score")).exists())
+
+    def test_score_rechecks_pilot_interval_and_policy_identity(self):
+        from .artifacts import write_json
+
+        with tempfile.TemporaryDirectory() as d:
+            r = Path(d)
+            prepare(self.base, "dev", r / "plan", parcels=[15])
+            truth = run(r / "plan", self.bank, "rule-hold", r / "valid")
+            mislabeled = dict(truth, threshold=1000)
+            forged = deepcopy(truth)
+            event = next(
+                e for e in forged["cases"][0]["stations"][0]["events"] if e["purpose"] == "validate"
+            )
+            event["high"] += 0.25
+            for label, log in [("mislabeled", mislabeled), ("forged", forged)]:
+                with self.subTest(label=label):
+                    write_json(r / label, log)
+                    with self.assertRaisesRegex(ValueError, "deterministic policy|measured pilots"):
+                        score(r / "plan", self.bank, [r / label], r / (label + "-score"))
+                    self.assertFalse((r / (label + "-score")).exists())
+
+    def test_poisoned_d_is_only_read_by_private_judge(self):
+        with tempfile.TemporaryDirectory() as d:
+            r = Path(d)
+            data = r / "data"
+            shutil.copytree(self.side, data / "parcels" / "parcel-0015")
+            shutil.copyfile(self.base / "association.npz", data / "association.npz")
+            prepare(data, "dev", r / "plan", parcels=[15])
+            private = read_json(r / "plan" / "private.json")["rows"]["parcel-0015"]
+            csi = np.load(data / "parcels/parcel-0015/csi.npy", mmap_mode="r+")
+            csi[private] = np.nan
+            csi.flush()
+            del csi
+            run(r / "plan", self.bank, "hold", r / "online")
+            with self.assertRaisesRegex(ValueError, "invalid usable CSI"):
+                score(r / "plan", self.bank, [r / "online"], r / "score")
+            self.assertFalse((r / "score").exists())
+
     def test_geometry_and_suites(self):
         with np.load(self.side / "ue.npz") as z:
             a, d, c = partition(15, z["feedback_usable"], z["ue_positions_m"], 42)
@@ -230,7 +288,21 @@ class Benchmark(unittest.TestCase):
         k[:, :, 1::2] = 0
         k[:, 1, 1::2] = 1
         v = beam_metrics(h, k, k, np.array([1, 1]))
-        self.assertGreater(v["u8"].mean(), v["u64"].mean())
+        np.testing.assert_allclose(v["u8"], np.log2(11), rtol=1e-6)
+        np.testing.assert_allclose(v["u64"], 0.5 * np.log2(11), rtol=1e-6)
+        np.testing.assert_allclose(v["error"] / v["energy"], 1)
+        keep = np.ones(2, dtype=bool)
+        v["u64"] = np.array([0.0, 0.97])
+        mixed = area(v, {"u64": np.array([0.0, 1.0])}, keep)
+        self.assertEqual((mixed["harmed"], mixed["harmed_over_2pct"]), (1, 1))
+        self.assertAlmostEqual(mixed["gain_pct"], -3.0)
+        zero = area(v, {"u64": np.zeros(2)}, keep)
+        self.assertIsNone(zero["gain_pct"])
+        self.assertAlmostEqual(zero["gain_absolute"], 0.485)
+        summary = paired_interval([[None, 1, 0, 1], [0, 1, 0, 1]], 42)
+        self.assertIsNone(summary["utility_ci"])
+        self.assertEqual(summary["shadow_bit_ci"], [1, 1])
+        self.assertEqual(summary["verdict"], "undefined_reference_utility")
         self.assertEqual(
             paired_interval([[0, 0, 0, 0], [0, 0, 0, 0]], 42)["verdict"],
             "equivalent_at_zero_probes",

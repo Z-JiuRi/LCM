@@ -1,6 +1,7 @@
 """静态地块窗口回放。只有模拟环境可读原 CSI，策略只收到带模型身份的效用证据。"""
 
-from dataclasses import asdict, dataclass
+import json
+from dataclasses import asdict, dataclass, replace
 from functools import lru_cache
 from itertools import islice
 from pathlib import Path
@@ -10,6 +11,7 @@ import torch
 
 from src.UniversalNet.dataloader.manifest import _frequency_grid, _open_csi
 
+from ..agent.contracts import MeasuredWindow, ScheduledWindow, WindowKey, WindowPlan
 from ..engine.session import Evidence, Rules, Session
 from .measurement import (
     NC,
@@ -104,21 +106,35 @@ class ReplayRadio:
         decoded = receive(receiver, expected, tag, payload).cpu().numpy()
         return decoded[:, 0] + 1j * decoded[:, 1], bits, dropped
 
-    def packet_checkpoint(self):
+    def export_replay_state(self) -> bytes:
+        """导出供断点续跑恢复的延迟报告元数据（无需序列化张量）。"""
         if self.last_packet is None:
-            return None
-        tag, _, count = self.last_packet
-        return dict(tag=asdict(tag), count=count)
+            return b""
+        old_tag, _, n = self.last_packet
+        return json.dumps(
+            {"tag": asdict(old_tag), "n": int(n)}, sort_keys=True, separators=(",", ":")
+        ).encode("utf-8")
 
-    def restore_packet(self, checkpoint):
-        # 恢复的只有前一窗口的报告标识。迟到包先验版本和窗口，永远不解码其载荷。
-        self.last_packet = (
-            None if checkpoint is None else
-            (ReportTag(**checkpoint["tag"]), None, checkpoint["count"])
-        )
+    def restore_replay_state(self, checkpoint: bytes | None) -> None:
+        """按上一已提交窗口的 checkpoint 恢复延迟报告检查状态。"""
+        if not checkpoint:
+            self.last_packet = None
+            return
+        data = json.loads(checkpoint.decode("utf-8"))
+        self.last_packet = (ReportTag(**data["tag"]), None, int(data["n"]))
 
-    def measure(self, window, clean, rows, delays, positions, rules, delayed=False,
-                *, monitor_requested=None):
+    def measure(
+        self,
+        window,
+        clean,
+        rows,
+        delays,
+        positions,
+        rules,
+        delayed=False,
+        *,
+        monitor_requested: bool | None = None,
+    ):
         # 仅在环境内用 sidecar 恢复原始相位；固定归一化信道功率模拟给定 SNR。
         grid = np.array(self.bank.frequency_grid_hz)
         restore = np.exp(-2j * np.pi * delays[:, None, None] * grid).astype(np.complex64)
@@ -154,7 +170,12 @@ class ReplayRadio:
             max_service_bits=int(service.max()),
             max_pair_bits=0,
         )
-        if (rules.quality_floor is not None if monitor_requested is None else monitor_requested):
+        monitor = (
+            rules.quality_floor is not None
+            if monitor_requested is None
+            else bool(monitor_requested)
+        )
+        if monitor:
             tones = np.arange(0, NC, 8)
             received = simulate_link_pilots(
                 h,
@@ -167,7 +188,7 @@ class ReplayRadio:
             costs["service_quality"] = float(
                 estimate_link_quality(received, self.pilot_noise).mean()
             )
-            costs["monitor_pilot_symbols"] = len(h) * len(tones) * 4
+            costs["monitor_pilot_symbols"] = len(rows) * len(tones) * 4
         if window.peer is None:
             return None, costs, ratio
         shadow, extra, _ = self.report(window.peer, window, x)
@@ -260,6 +281,154 @@ def _samples(segments, base, size, seed, card):
             if not np.isfinite(delays[indices]).all() or not np.isfinite(positions[indices]).all():
                 raise ValueError(f"invalid timing or position: {path}")
             yield segment, path.parent.name, rows, clean, delays[indices], positions[indices]
+
+
+@dataclass(frozen=True)
+class WindowInputAdapter:
+    """将 CLI 分片或 Benchmark 冻结 Data 适配为 Agent 驱动的 PrivateInput 契约。"""
+
+    parcel: str
+    delayed: bool
+    cap_bits: int
+    pair_cap_bits: int
+    rows: np.ndarray | None = None
+    clean: np.ndarray | None = None
+    delays: np.ndarray | None = None
+    positions: np.ndarray | None = None
+    data: object | None = None
+    local_rows: tuple[int, ...] = ()
+
+    def _load(self):
+        if self.data is not None:
+            return self.data.get(self.parcel, list(self.local_rows))
+        if self.clean is None or self.rows is None or self.delays is None or self.positions is None:
+            raise ValueError("incomplete window input adapter")
+        return self.clean, self.rows, self.delays, self.positions
+
+    def ue_indices(self) -> list[int]:
+        _, ids, _, _ = self._load()
+        return ids.tolist()
+
+    def measure(self, radio: ReplayRadio, plan: WindowPlan, rules: Rules) -> MeasuredWindow:
+        clean, ids, delays, pos = self._load()
+        window = plan.window
+        physical = replace(window, region=self.parcel)
+        evidence, costs, ratio = radio.measure(
+            physical,
+            clean,
+            ids,
+            delays,
+            pos,
+            rules,
+            self.delayed,
+            monitor_requested=plan.monitor_requested,
+        )
+        if costs["max_service_bits"] > self.cap_bits or costs["max_pair_bits"] > self.pair_cap_bits:
+            raise RuntimeError("actual feedback exceeds admitted budget")
+        if evidence is not None:
+            evidence = replace(evidence, window=window)
+        monitor_quality = costs.get("service_quality")
+        spatial_blocks = costs.get("spatial_blocks")
+        normalized_costs = {
+            "stale_reports_dropped": int(costs["stale_reports_dropped"]),
+            "service_bits": int(costs["service_bits"]),
+            "shadow_bits": int(costs["shadow_bits"]),
+            "pilot_symbols": int(costs["pilot_symbols"]),
+            "monitor_pilot_symbols": int(costs.get("monitor_pilot_symbols", 0)),
+            "max_service_bits": int(costs["max_service_bits"]),
+            "max_pair_bits": int(costs["max_pair_bits"]),
+        }
+        return MeasuredWindow(
+            pair=evidence,
+            users=len(ids),
+            spatial_blocks=None if spatial_blocks is None else int(spatial_blocks),
+            monitor_quality=None if monitor_quality is None else float(monitor_quality),
+            costs=normalized_costs,
+            radio_checkpoint=radio.export_replay_state(),
+            nmse_linear=ratio,
+        )
+
+    def no_service_observation(self, plan: WindowPlan, radio: ReplayRadio) -> MeasuredWindow:
+        return MeasuredWindow(
+            pair=None,
+            users=0,
+            spatial_blocks=None,
+            monitor_quality=None,
+            costs={
+                "stale_reports_dropped": 0,
+                "service_bits": 0,
+                "shadow_bits": 0,
+                "pilot_symbols": 0,
+                "monitor_pilot_symbols": 0,
+                "max_service_bits": 0,
+                "max_pair_bits": 0,
+            },
+            radio_checkpoint=radio.export_replay_state(),
+            nmse_linear=None,
+        )
+
+
+def scenario_windows(
+    scenario: dict,
+    base: Path,
+    bank,
+    *,
+    session_id: str = "cli-session",
+    thread_id: str = "cli-thread",
+    deadline_ms: int = 60000,
+):
+    """复用 _samples 生成 CLI Agent 回放所需的冻结 (ScheduledWindow, WindowInputAdapter) 序列。"""
+    window_size = scenario.get("window_size", 16)
+    seed = scenario.get("seed", 42)
+    input_noise = scenario.get("input_noise", 0.01)
+    pilot_noise = scenario.get("pilot_noise", 0.1)
+    raw_segments = scenario.get("segments")
+    if type(window_size) is not int or window_size <= 0 or not raw_segments:
+        raise ValueError("provide a positive window_size and at least one segment")
+    if (
+        type(seed) is not int
+        or not np.isfinite([input_noise, pilot_noise]).all()
+        or (input_noise < 0 or pilot_noise <= 0)
+    ):
+        raise ValueError("invalid seed or noise variance")
+    fallback = scenario["fallback"]
+    card = bank.profiles[fallback]
+    if (card.config.nt, card.config.nc) != (NT, NC):
+        raise ValueError("pilot simulator expects 32 antennas and 64 subcarriers")
+    segments = [Segment(**s) for s in raw_segments]
+    region_keys = {}
+    for idx, (segment, region, rows, clean, delays, positions) in enumerate(
+        _samples(segments, base, window_size, seed, card), 1
+    ):
+        region_key = region_keys.setdefault(region, f"region-{idx}")
+        key = WindowKey(session_id=session_id, window_id=idx)
+        scheduled = ScheduledWindow(
+            key=key,
+            thread_id=thread_id,
+            open_event_id=f"{session_id}:open:{idx}",
+            settlement_id=f"{session_id}:settle:{idx}",
+            region_key=region_key,
+            cap_bits=segment.cap_bits,
+            pair_cap_bits=segment.pair_cap_bits,
+            drop_ack=not segment.ack,
+            link_bad=segment.link_bad,
+            delayed=segment.deliver_delayed_report,
+            allow_probe=True,
+            allow_monitor=True,
+            row_count=len(rows),
+            deadline_ms=deadline_ms,
+        )
+        private_input = WindowInputAdapter(
+            parcel=region,
+            delayed=segment.deliver_delayed_report,
+            cap_bits=segment.cap_bits,
+            pair_cap_bits=segment.pair_cap_bits,
+            rows=rows,
+            clean=clean,
+            delays=delays,
+            positions=positions,
+        )
+        yield scheduled, private_input
 
 
 def replay(

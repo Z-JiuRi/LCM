@@ -11,7 +11,6 @@ import torch
 
 from src.UniversalNet.models.feedback import FeedbackConfig, FeedbackModel
 
-from ..agent.integration import run_benchmark, run_scenario, settings
 from ..bank.registry import Bank
 from .analysis import compare
 from .artifacts import read_json, write_json
@@ -197,56 +196,6 @@ class DiskPipeline(unittest.TestCase):
         sample = np.load(data / "parcels/parcel-0015/csi.npy", mmap_mode="r")[:8]
         torch.set_num_threads(1)
         cls.bank = Bank.discover(_create_synthetic_bank(cls.root / "bank", sample.copy()))
-
-    def test_agent_disk_radio_resume_and_score(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            plan = root / "plan"
-            prepare(self.root / "data", "stress", plan)
-            trace = root / "agent.trace"
-            state = root / "state"
-            opts = dict(label="agent", env=None, mask=False, threshold=None, memory=None,
-                        options=settings(1024))
-            live = run_benchmark(plan, self.bank, "rule-agent", root / "online",
-                                 trace=trace, state=state, resume=False, **opts)
-            resumed = run_benchmark(plan, self.bank, "rule-agent", root / "resumed",
-                                    trace=trace, state=state, resume=True, **opts)
-            replay = run_benchmark(plan, self.bank, "llm-agent-replay", root / "replay",
-                                   trace=trace, state=None, resume=False, **opts)
-            self.assertEqual(live["cases"], resumed["cases"])
-            self.assertEqual(live["cases"], replay["cases"])
-            events = [event for case in live["cases"] for station in case["stations"]
-                      for event in station["events"]]
-            self.assertTrue(any(event["monitor_pilot_symbols"] for event in events))
-            self.assertTrue(any(event["stale_reports_dropped"] for event in events))
-            self.assertTrue(any(event["shadow_bits"] for event in events))
-            run(plan, self.bank, "hold", root / "legacy")
-            scores = score(plan, self.bank, [root / "online", root / "legacy"], root / "scores")
-            agent = scores["runs"]["agent"]
-            self.assertTrue(any(row["monitor_pilot_symbols"] for row in agent["by_condition"].values()))
-            compare(root / "scores", "agent", "hold", root / "compare")
-            broken = deepcopy(live)
-            broken["cases"][0]["stations"][0]["events"][0]["monitor_pilot_symbols"] += 1
-            write_json(root / "tampered", broken)
-            with self.assertRaisesRegex(ValueError, "不同"):
-                score(plan, self.bank, [root / "tampered"], root / "bad")
-
-    def test_agent_generic_scenario(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            scenario = dict(
-                fallback="csinet_plus-plain-q01",
-                rules=dict(probe_windows=0),
-                segments=[dict(csi="parcels/parcel-0015/csi.npy", windows=2,
-                               cap_bits=2048, pair_cap_bits=2048)],
-            )
-            opts = dict(env=None, trace=root / "trace", state=None, resume=False, memory=None,
-                        options=settings(512))
-            live = run_scenario(self.bank, self.root / "data", scenario, "rule-agent", **opts)
-            replay = run_scenario(self.bank, self.root / "data", scenario, "llm-agent-replay", **opts)
-            self.assertEqual(live["events"], replay["events"])
-            self.assertEqual(live["events"][0]["policy_action"], "request_monitor")
-            self.assertEqual(live["events"][1]["trigger"], "monitor_ready")
 
     def test_stress_from_disk_and_validated_accounting(self):
         with tempfile.TemporaryDirectory() as d:

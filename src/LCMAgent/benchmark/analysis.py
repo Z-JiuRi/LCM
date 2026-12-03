@@ -17,10 +17,11 @@ def load_scores(directory):
     return result
 
 
-def paired_interval(pairs, seed, *, monitor_aware=False):
+def paired_interval(pairs, seed):
     if not pairs:
         return {"clusters": 0}
     a = np.array(pairs, dtype=float)
+    agent_costs = a.shape[1] > 4
     quality_defined = np.isfinite(a[:, 0]).all()
     result = dict(
         clusters=len(a),
@@ -35,22 +36,43 @@ def paired_interval(pairs, seed, *, monitor_aware=False):
         draw = rng.integers(len(a), size=(10000, len(a)))
         cost = np.percentile(a[draw, 1].mean(1), [2.5, 97.5]).tolist()
         result["shadow_bit_ci"] = cost
-        pilot_no_increase = True
-        if monitor_aware:
-            monitor_ci = np.percentile(a[draw, 4].mean(1), [2.5, 97.5]).tolist()
-            paired_ci = np.percentile(a[draw, 5].mean(1), [2.5, 97.5]).tolist()
-            pilot_no_increase = monitor_ci[1] <= 0 and paired_ci[1] <= 0
-            result.update(monitor_pilot_ci=monitor_ci, paired_pilot_ci=paired_ci)
+        if agent_costs:
+            pilot_ci = np.percentile(a[draw, 4].mean(1), [2.5, 97.5]).tolist()
+            monitor_ci = np.percentile(a[draw, 5].mean(1), [2.5, 97.5]).tolist()
+            result.update(
+                paired_pilot_ci=pilot_ci,
+                monitor_pilot_ci=monitor_ci,
+                additional_pilot_cost_ruled_out=(pilot_ci[1] <= 0 and monitor_ci[1] <= 0),
+            )
         if quality_defined:
             quality = np.percentile(a[draw, 0].mean(1), [2.5, 97.5]).tolist()
             result["utility_ci"] = quality
-            if quality[0] > -0.5 and cost[1] < 0 and pilot_no_increase:
+            if quality[0] > -0.5 and cost[1] < 0:
                 result["verdict"] = "quality_noninferior_less_shadow"
-            elif np.all(a[:, 2:] == 0) and quality[0] >= -0.5 and quality[1] <= 0.5:
+            elif np.all(a[:, 2:4] == 0) and quality[0] >= -0.5 and quality[1] <= 0.5:
                 result["verdict"] = "equivalent_at_zero_probes"
     if not quality_defined:
         result["verdict"] = "undefined_reference_utility"
     return result
+
+
+def pair_agent_cost(left, right):
+    return {
+        key: left.get(key, 0) - right.get(key, 0)
+        for key in ("service_bits", "shadow_bits", "pilot_symbols", "monitor_pilot_symbols")
+    }
+
+
+def _cost_interval(values, seed):
+    if not values:
+        return {"clusters": 0}
+    arr = np.asarray(values, dtype=float)
+    out = {"clusters": len(arr), "mean_diff": average(arr), "ci": None}
+    if len(arr) > 1:
+        rng = np.random.default_rng(seed)
+        draw = rng.integers(len(arr), size=(10000, len(arr)))
+        out["ci"] = np.percentile(arr[draw].mean(1), [2.5, 97.5]).tolist()
+    return out
 
 
 def compare(scores, left, right, out):
@@ -59,10 +81,13 @@ def compare(scores, left, right, out):
         raise ValueError("supply two distinct labels")
     a = s["runs"][left]["cases"]
     b = s["runs"][right]["cases"]
-    monitor_aware = any(t.get("agent_mode") for cases in (a, b)
-                        for case in cases for t in case["stations"])
+    agent_costs = any(
+        s["runs"][label]["policy"] in ("rule-agent", "llm-agent-live", "llm-agent-replay")
+        for label in (left, right)
+    )
     groups = defaultdict(dict)
     by_region = defaultdict(list)
+    cost_by_region = defaultdict(list)
     routes = []
     details = []
     individual = s["suite"] in ("controlled", "dev")
@@ -74,18 +99,15 @@ def compare(scores, left, right, out):
                 raise ValueError("nonpaired stations")
             if not m["D"]["n"]:
                 continue
+            cost_diff = pair_agent_cost(m, n)
             pair = [
                 relative_gain(m["D"]["u64"], n["D"]["u64"]),
                 m["shadow_bits"] - n["shadow_bits"],
                 m["validations"],
                 n["validations"],
             ]
-            if monitor_aware:
-                pair.extend([
-                    m["monitor_pilot_symbols"] - n["monitor_pilot_symbols"],
-                    m["pilot_symbols"] - n["pilot_symbols"],
-                    m["monitor_pilot_symbols"], n["monitor_pilot_symbols"],
-                ])
+            if agent_costs:
+                pair.extend([cost_diff["pilot_symbols"], cost_diff["monitor_pilot_symbols"]])
             details.append(
                 dict(
                     case=x["id"],
@@ -94,6 +116,9 @@ def compare(scores, left, right, out):
                     diff_pct=pair[0],
                     diff_absolute=m["D"]["u64"] - n["D"]["u64"],
                     shadow_bit_diff=pair[1],
+                    pilot_symbol_diff=cost_diff["pilot_symbols"],
+                    monitor_pilot_diff=cost_diff["monitor_pilot_symbols"],
+                    service_bit_diff=cost_diff["service_bits"],
                 )
             )
             if individual:
@@ -101,6 +126,7 @@ def compare(scores, left, right, out):
                 k = m["parcel"]
                 groups[name][k] = pair
                 by_region[k].append(pair)
+                cost_by_region[k].append(cost_diff)
                 if name == "B":
                     groups[f"B/{x['initial']}"][k] = pair
         if not individual:
@@ -117,21 +143,27 @@ def compare(scores, left, right, out):
                 return {k: totals(v) for k, v in parts.items() if v}
 
             routes.append(dict(case=x["id"], left=slices(x), right=slices(y)))
-    intervals = {k: paired_interval(list(v.values()), s["seed"], monitor_aware=monitor_aware)
-                 for k, v in groups.items()}
+    intervals = {k: paired_interval(list(v.values()), s["seed"]) for k, v in groups.items()}
+    cost_intervals = {}
     if individual:
         if not by_region or any(len(v) != 3 for v in by_region.values()):
             raise ValueError("incomplete A/B/C paired blocks")
         intervals["ABC"] = paired_interval(
-            [np.asarray(v, dtype=float).mean(axis=0) for v in by_region.values()], s["seed"],
-            monitor_aware=monitor_aware
+            [np.asarray(v, dtype=float).mean(axis=0) for v in by_region.values()], s["seed"]
         )
+        for cost_key in ("service_bits", "shadow_bits", "pilot_symbols", "monitor_pilot_symbols"):
+            per_region = [
+                float(np.mean([entry[cost_key] for entry in rows]))
+                for rows in cost_by_region.values()
+            ]
+            cost_intervals[cost_key] = _cost_interval(per_region, s["seed"])
     result = dict(
         scores_digest=digest(s),
         plan=s["plan"],
         left=left,
         right=right,
         intervals=intervals,
+        cost_intervals=cost_intervals,
         routes=routes,
         paired=details,
         by_condition_or_route={label: s["runs"][label]["by_condition"] for label in (left, right)},

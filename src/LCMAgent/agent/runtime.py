@@ -1,197 +1,218 @@
-"""窗内多步工具调用，跨窗口由结算结果唤醒。"""
+"""事件驱动的工具型 Agent 核心循环与子步断点恢复。"""
 
-from dataclasses import asdict, dataclass, replace
+from dataclasses import dataclass
 
-from ..policies.llm import canonical
-from .context import active_skill, build
-from .storage import Journal
-from .tools import dispatch
-
-
-DEFAULT_LIMITS = dict(steps=4, window_ms=60000, output_tokens=512,
-                      context_tokens=16384, safety_tokens=256)
+from .context import build_context
+from .contracts import (
+    AdmissionClock,
+    BudgetConfig,
+    ContextBudgetExceeded,
+    Event,
+    ModelClient,
+    ModelDeadlineExceeded,
+    ModelReply,
+    ToolCall,
+    ToolInvocation,
+)
+from .memory import MemorySnapshot
+from .skills import SkillManifest
+from .storage import RuntimeStore, canonical_sha256
+from .tools import ToolRegistry
+from .trace import TraceToolReads
 
 
 @dataclass(frozen=True)
-class Schedule:
-    index: int
-    region: str
-    cap: int
-    pair_cap: int
-    rows: int
-    ack: bool = True
-    link_bad: bool = False
-    delayed: bool = False
-    allow_probe: bool = True
+class Waiting:
+    operation_id: str | None = None
+    reason: str = "waiting"
 
 
-class Runtime:
-    def __init__(self, journal: Journal, make_session, radio, model, skills, memory, scope,
-                 limits=None):
-        self.journal, self.make_session, self.radio, self.model = journal, make_session, radio, model
-        self.skills, self.memory, self.scope = skills, memory, scope
-        self.limits = dict(DEFAULT_LIMITS if limits is None else limits)
+class AgentRuntime:
+    """事件驱动运行时：同窗口多次只读，单次无线动作受理即让出，恢复续跑未完成子步。"""
 
-    def open(self, schedule):
-        j, index = self.journal, schedule.index
-        with j.transaction():
-            saved = j.window(index)
-            if saved is not None:
-                if saved["schedule"] != asdict(schedule):
-                    raise ValueError("冻结窗口与数据库不同")
-                return saved
-            previous = j.previous(index)
-            session = self.make_session()
-            if previous is not None:
-                session.load(previous["state"])
-            pending = session.pending if schedule.ack else None
-            snapshot = session.open(
-                region=schedule.region, cap=schedule.cap, pair_cap=schedule.pair_cap,
-                ack=schedule.ack, link_bad=schedule.link_bad, rows=schedule.rows,
-                allow_probe=schedule.allow_probe,
-            )
-            if session.index != index:
-                raise ValueError("窗口序号不一致")
-            phase = "deciding" if snapshot is not None else "admitted"
-            j.db.execute("INSERT INTO windows VALUES (?,?,?,?,?,NULL,NULL)",
-                         (index, canonical(asdict(schedule)), phase, canonical(session.dump()),
-                          canonical(snapshot) if snapshot is not None else None))
-            # 票据在前置变换中消费，保留实际提交给会话的 ACK。
-            if snapshot is not None:
-                snapshot["ack"] = asdict(pending) if pending else None
-                j.db.execute("UPDATE windows SET snapshot=? WHERE id=?", (canonical(snapshot), index))
-            else:
-                j.db.execute("UPDATE windows SET result=? WHERE id=?",
-                             (canonical(dict(ack=asdict(pending) if pending else None)), index))
-            return j.window(index)
+    def __init__(
+        self,
+        store: RuntimeStore,
+        model: ModelClient,
+        tools: ToolRegistry,
+        clock: AdmissionClock,
+        budget: BudgetConfig = BudgetConfig(),
+        *,
+        skills: SkillManifest | None = None,
+        memory_snapshot: MemorySnapshot | None = None,
+        token_field: str = "max_tokens",
+        frequency_grid_sha256: str = "",
+        measurement_protocol_sha256: str = "",
+        replay_reads: TraceToolReads | None = None,
+        model_kind: str = "provider",
+    ):
+        self.store = store
+        self.model = model
+        self.tools = tools
+        self.clock = clock
+        self.budget = budget
+        self.skills = skills
+        self.memory_snapshot = memory_snapshot
+        self.token_field = token_field
+        self.frequency_grid_sha256 = frequency_grid_sha256
+        self.measurement_protocol_sha256 = measurement_protocol_sha256
+        self.replay_reads = replay_reads
+        self.model_kind = model_kind
 
-    def close_default(self, index, reason):
-        j = self.journal
-        with j.transaction():
-            current = j.window(index)
-            if current["phase"] != "deciding":
-                return
-            session = self.make_session().load(current["state"])
-            if session.open_window.reason == "hold":
-                session.open_window = replace(session.open_window, reason=reason)
-            receipt = dict(status=reason, window=index)
-            j.db.execute("INSERT INTO decisions VALUES (?,NULL,NULL,?)", (index, canonical(receipt)))
-            j.db.execute("UPDATE windows SET phase='admitted', state=? WHERE id=?",
-                         (canonical(session.dump()), index))
+    def advance(self, thread_id: str, event: Event) -> Waiting:
+        state = self.store.ingest_once(thread_id, event)
+        if event.kind != "decision_opened":
+            return Waiting(reason="event_ingested")
+        if event.window_key is None:
+            raise ValueError("decision_opened event missing window_key")
 
-    def decide(self, index, current):
-        j, snapshot = self.journal, current["snapshot"]
-        if current["phase"] != "deciding":
-            return
-        for step in range(self.limits["steps"]):
-            stored = j.steps(index)
-            previous = stored[:step]
-            elapsed = sum(s["reply"]["elapsed_ms"] for s in previous if s["reply"])
-            if elapsed >= self.limits["window_ms"]:
-                self.close_default(index, "model_timeout")
-                return
-            if len(stored) == step:
-                request = build(snapshot, j.evidence(index), previous, self.skills,
-                                active_skill(j, index), self.limits, elapsed)
-                if request is None:
-                    self.close_default(index, "context_budget_exceeded")
-                    return
-                with j.transaction():
-                    j.reserve_step(index, step, request)
-                stored = j.steps(index)
-            record = stored[step]
-            reply = record["reply"]
-            if reply is None:
-                reply = self.model.complete(record["request"], index, step)
-                with j.transaction():
-                    j.set_reply(index, step, reply)
-            if reply["status"] != "ok" or not reply["calls"]:
-                self.close_default(index, reply["status"] if reply["status"] != "ok" else "invalid_proposal")
-                return
-            if record["tools"] is not None:
-                continue
-            with j.transaction():
-                fresh = j.window(index)
-                if fresh["phase"] != "deciding":
-                    return
-                # 在加写锁后重新核对子步，以便重复恢复不能推进两次。
-                if j.steps(index)[step]["tools"] is not None:
+        view = self.store.current_view(event.window_key)
+        if view.locked or view.snapshot is None:
+            return Waiting(operation_id=view.accepted_operation_id, reason="already_locked")
+        snapshot = view.snapshot
+        accepted = self.store.accepted_for(snapshot.key)
+        if accepted is not None:
+            return Waiting(operation_id=accepted.operation_id, reason="already_accepted")
+
+        self.clock.window_started(
+            thread_id, snapshot.key.window_id, opened_at=self.store.window_opened_at(snapshot.key)
+        )
+        effective_deadline = min(snapshot.deadline_ms, self.budget.window_deadline_ms)
+        skills_index = self.skills.index_summaries() if self.skills is not None else []
+        mem_id = self.memory_snapshot.snapshot_id if self.memory_snapshot is not None else None
+
+        try:
+            for step in range(1, self.budget.max_model_calls + 1):
+                saved = self.store.model_step(thread_id, snapshot.key.window_id, step)
+                if saved is not None and saved.completed:
+                    if saved.reply.status != "ok" or not saved.reply.calls:
+                        reason = saved.reply.status if saved.reply.status != "ok" else "invalid_proposal"
+                        self.store.selected_or_service(snapshot.key, reason=reason)
+                        return Waiting(reason=reason)
+                    accepted = self.store.accepted_for(snapshot.key)
+                    if accepted is not None:
+                        return Waiting(operation_id=accepted.operation_id, reason="accepted")
+                    state = self.store.activate_pending_skill(thread_id)
                     continue
-                session = self.make_session().load(fresh["state"])
-                results, receipt = dispatch(reply["calls"], session, snapshot, j.evidence(index),
-                                            self.skills, self.memory, self.scope)
-                j.set_tools(index, step, results)
-                if receipt is not None:
-                    j.db.execute("INSERT INTO decisions VALUES (?,?,?,?)",
-                                 (index, step, reply["calls"][0]["id"], canonical(receipt)))
-                    j.db.execute("UPDATE windows SET phase='admitted', state=? WHERE id=?",
-                                 (canonical(session.dump()), index))
-                    return
-        self.close_default(index, "step_limit")
 
-    def run(self, schedule, parcel, samples):
-        j, index = self.journal, schedule.index
-        current = self.open(schedule)
-        if current["phase"] == "settled":
-            return current["result"]
-        self.decide(index, current)
-        with j.transaction():
-            current = j.window(index)
-            if current["phase"] == "settled":
-                return current["result"]
-            if current["phase"] != "admitted":
-                raise ValueError("未关闭的窗口")
-        session = self.make_session().load(current["state"])
-        window = session.open_window
-        previous = j.previous(index)
-        self.radio.restore_packet(previous["packet"] if previous else None)
-        costs = dict(service_bits=0, shadow_bits=0, pilot_symbols=0,
-                     max_service_bits=0, max_pair_bits=0, stale_reports_dropped=0)
-        evidence = None
-        ratio = None
-        if window.active is not None:
-            evidence, costs, ratio = self.radio.measure(
-                replace(window, region=parcel), *samples, session.rules, delayed=schedule.delayed,
-                monitor_requested=bool(session.reserved_pilots),
-            )
-            if evidence is not None:
-                evidence = replace(evidence, window=window)
-        with j.transaction():
-            latest = j.window(index)
-            if latest["phase"] == "settled":
-                return latest["result"]
-            if latest != current:
-                raise ValueError("窗口在测量期间已改变")
-            costs.setdefault("monitor_pilot_symbols", 0)
-            decision, updates = session.settle(evidence, costs)
-            rec = current["snapshot"] or current["result"]
-            receipt = j.decision(index)
-            public = dict(
-                window=index, region=window.region, purpose=window.purpose, decision=decision,
-                active_version=session.profiles[window.active].identity if window.active else None,
-                peer_version=session.profiles[window.peer].identity if window.peer else None,
-                low=evidence.low if evidence else None, high=evidence.high if evidence else None,
-                **costs,
-            )
-            record = dict(
-                event=dict(**asdict(window), **costs, ack=rec["ack"],
-                           decision=decision, next_active=session.active,
-                           confirmed=session.previous or session.active,
-                           prepared=asdict(session.pending) if session.pending else None,
-                           low=public["low"], high=public["high"],
-                           probe_windows_used=session.spent_probes,
-                           policy_status=(receipt["status"] if receipt else "locked"),
-                           policy_action=(receipt.get("action") if receipt else None)),
-                public=public, evidence_updates=updates, private_nmse=ratio,
-            )
-            j.db.execute(
-                "UPDATE windows SET phase='settled', state=?, result=?, packet=? WHERE id=?",
-                (canonical(session.dump()), canonical(record), canonical(self.radio.packet_checkpoint()), index),
-            )
-        return record
+                if saved is not None:
+                    pending = saved
+                else:
+                    state = self.store.activate_pending_skill(thread_id)
+                    exposed_tools = self.tools.definitions_for(snapshot)
+                    recent_events = self.store.read_events(
+                        thread_id,
+                        after_seq=max(0, state.last_event_seq - 16),
+                        limit=16,
+                    )
+                    evidence_rows = self.store.all_thread_evidence(thread_id)
+                    window_steps = self.store.window_steps(thread_id, snapshot.key.window_id)
+                    built = build_context(
+                        state,
+                        snapshot,
+                        recent_events,
+                        evidence_rows,
+                        window_steps,
+                        exposed_tools,
+                        self.budget,
+                        skills_index=skills_index,
+                        memory_snapshot_id=mem_id,
+                    )
+                    if built.summary_rebuilt:
+                        self.store.save_summary(thread_id, built.summary)
 
-    def trace(self):
-        records = []
-        for (index,) in self.journal.db.execute("SELECT id FROM windows ORDER BY id"):
-            records.extend(dict(window=index, **step) for step in self.journal.steps(index))
-        return records
+                    request_sha = canonical_sha256(
+                        {
+                            "messages": built.messages,
+                            "tools": built.tools,
+                            "max_output_tokens": self.budget.output_reserve,
+                            "token_field": self.token_field,
+                        }
+                    )
+                    request_payload = {
+                        "messages": built.messages,
+                        "tools": built.tools,
+                        "max_output_tokens": self.budget.output_reserve,
+                        "token_field": self.token_field,
+                        "model_kind": self.model_kind,
+                        "token_estimate": built.token_estimate,
+                    }
+                    pending = self.store.get_or_start_step(
+                        thread_id,
+                        snapshot.key,
+                        step,
+                        request_payload,
+                        request_sha,
+                        context_refs=built.context_refs,
+                    )
+
+                reply = pending.reply
+                if reply is None:
+                    rem_ms = self.clock.remaining_ms(
+                        thread_id, snapshot.key.window_id, effective_deadline, step=step
+                    )
+                    if rem_ms <= 0:
+                        reply = ModelReply(status="window_deadline_exceeded")
+                    else:
+                        reply = self.model.generate(
+                            pending.request["messages"],
+                            pending.request["tools"],
+                            timeout_ms=min(self.budget.call_timeout_ms, rem_ms),
+                            max_output_tokens=self.budget.output_reserve,
+                        )
+                    self.store.record_model_reply(thread_id, snapshot.key, step, reply)
+
+                if reply.status != "ok":
+                    self.store.checkpoint_tool_step(thread_id, snapshot.key.window_id, step, [])
+                    self.store.selected_or_service(snapshot.key, reason=reply.status)
+                    return Waiting(reason=reply.status)
+
+                if not reply.calls:
+                    self.store.checkpoint_tool_step(thread_id, snapshot.key.window_id, step, [])
+                    self.store.selected_or_service(snapshot.key, reason="invalid_proposal")
+                    return Waiting(reason="invalid_proposal")
+
+                def _make_invocation(call_index: int, call: ToolCall) -> ToolInvocation:
+                    op_id = (
+                        f"{thread_id}:w{snapshot.key.window_id}"
+                        f":r{snapshot.key.revision}:s{step}:c{call_index}"
+                    )
+                    return ToolInvocation(
+                        thread_id=thread_id,
+                        snapshot=snapshot,
+                        store=self.store,
+                        skills=self.skills,
+                        memory_snapshot=self.memory_snapshot,
+                        clock=self.clock,
+                        step=step,
+                        call_index=call_index,
+                        call_id=call.id,
+                        operation_id=op_id,
+                        frequency_grid_sha256=self.frequency_grid_sha256,
+                        measurement_protocol_sha256=self.measurement_protocol_sha256,
+                        replay_reads=self.replay_reads,
+                    )
+
+                tool_messages, read_records = self.tools.run_batch(
+                    reply.calls,
+                    _make_invocation,
+                    max_tool_bytes=self.budget.max_tool_bytes,
+                    max_reads=self.budget.max_parallel_reads,
+                )
+                self.store.checkpoint_tool_step(
+                    thread_id,
+                    snapshot.key.window_id,
+                    step,
+                    tool_messages,
+                    read_records=read_records,
+                )
+                accepted = self.store.accepted_for(snapshot.key)
+                if accepted is not None:
+                    return Waiting(operation_id=accepted.operation_id, reason="accepted")
+                state = self.store.load_thread(thread_id)
+        except (ModelDeadlineExceeded, ContextBudgetExceeded) as exc:
+            self.store.selected_or_service(snapshot.key, reason=exc.status)
+            return Waiting(reason=exc.status)
+
+        self.store.selected_or_service(snapshot.key, reason="step_limit_reached")
+        return Waiting(reason="step_limit_reached")

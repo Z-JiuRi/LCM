@@ -355,6 +355,7 @@ run_training_workers() {
 execute_pipeline() {
     local geometry csi launcher uuid0 uuid1 uuid2 uuid
     [[ "$host" == vipa-137 ]] || die "请在 vipa-137 启动主入口"
+    prepare_env
     [[ -d "$project" && -w "$project" && ! -L "$project" ]] || die "需要已创建且可写的 $project"
     launcher=$(realpath -- "${BASH_SOURCE[0]}")
     if [[ -s "$run_root/copy.complete" && "$launcher" != "$entry" ]]; then
@@ -374,7 +375,6 @@ execute_pipeline() {
     [[ "$(remote 'hostname -s')" == vipa-106 ]] || die "远端训练节点身份不符"
     remote "test -r '$run_root/known_hosts' && test -w '$run_root'" \
         || die "两台服务器需要共享可写的 /nfs8 实验目录"
-    prepare_env
     uuid0=$(gpu_uuid 0) || die "vipa-137 GPU 0 不可用"
     uuid1=$(gpu_uuid 1) || die "vipa-137 GPU 1 不可用"
     uuid2=$(remote 'nvidia-smi -i 2 --query-gpu=uuid --format=csv,noheader')

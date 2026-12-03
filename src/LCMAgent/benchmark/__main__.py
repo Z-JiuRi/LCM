@@ -6,12 +6,24 @@ from pathlib import Path
 
 import torch
 
+from ..agent.memory import promote_memory
+from ..agent.trace import frequency_grid_digest, measurement_protocol_digest
 from ..bank.registry import Bank
+from ..engine.session import Rules
 from .analysis import calibrate, compare
 from .plan import SUITES, prepare
 from .policy import POLICIES
 from .runner import run
 from .scoring import score
+
+
+def add_agent_run_args(parser):
+    parser.add_argument("--agent-state", type=Path, help="Agent 每题 SQLite 状态目录")
+    parser.add_argument(
+        "--resume-agent", action="store_true", help="从已有 --agent-state 目录断点续跑"
+    )
+    parser.add_argument("--memory-snapshot", type=Path, help="只读跨任务记忆快照 JSON")
+    parser.add_argument("--skills-dir", type=Path, help="自定义 Skill 目录")
 
 
 def main(argv=None):
@@ -25,23 +37,33 @@ def main(argv=None):
     prep.add_argument("--parcels", help="开发子集，例 0015,0050")
     online = commands.add_parser("run", help="执行一套策略，不读私有 D")
     online.add_argument("--policy", choices=POLICIES, required=True)
-    online.add_argument("--threshold", type=float, help="rule-hold 的 NMSE 先验差，默认 0.5 dB")
+    online.add_argument(
+        "--threshold", type=float, help="rule-hold/rule-agent 的 NMSE 先验差，默认 0.5 dB"
+    )
     online.add_argument("--label")
     online.add_argument("--env-file", type=Path)
     online.add_argument("--trace", type=Path)
     online.add_argument("--mask-intervals", action="store_true")
+    add_agent_run_args(online)
     judge = commands.add_parser("score", help="对完整在线结果统一评分")
     judge.add_argument("--runs", nargs="+", type=Path, required=True)
     cmp = commands.add_parser("compare", help="同计划策略的配对比较")
     cmp.add_argument("--left", required=True)
     cmp.add_argument("--right", required=True)
     cal = commands.add_parser("calibrate", help="由开发结果选强规则阈值")
+    prom = commands.add_parser("promote-memory", help="由已结算开发状态库离线晋升记忆快照")
+    prom.add_argument("--bank", type=Path, required=True)
+    prom.add_argument("--states", nargs="+", type=Path, required=True)
+    prom.add_argument("--namespace", default="default")
+    prom.add_argument("--quota", type=int, default=8)
+    prom.add_argument("--min-regions", type=int, default=2)
+    prom.add_argument("--min-blocks", type=int, default=8)
     for cmd in (online, judge):
         cmd.add_argument("--plan", type=Path, required=True)
         cmd.add_argument("--bank", type=Path, required=True)
     for cmd in (cal, cmp):
         cmd.add_argument("--scores", type=Path, required=True)
-    for cmd in (prep, online, judge, cmp, cal):
+    for cmd in (prep, online, judge, cmp, cal, prom):
         cmd.add_argument("--out", type=Path, required=True)
     a = parser.parse_args(argv)
     try:
@@ -62,11 +84,28 @@ def main(argv=None):
                 env=a.env_file,
                 trace=a.trace,
                 mask=a.mask_intervals,
+                agent_state=a.agent_state,
+                resume_agent=a.resume_agent,
+                memory_snapshot=a.memory_snapshot,
+                skills_dir=a.skills_dir,
             )
         elif a.cmd == "score":
             score(a.plan, Bank.discover(a.bank), a.runs, a.out)
         elif a.cmd == "compare":
             compare(a.scores, a.left, a.right, a.out)
+        elif a.cmd == "promote-memory":
+            bank = Bank.discover(a.bank)
+            rules = Rules(probe_windows=a.quota)
+            promote_memory(
+                a.states,
+                namespace=a.namespace,
+                frequency_grid_sha256=frequency_grid_digest(bank.frequency_grid_hz),
+                measurement_protocol_sha256=measurement_protocol_digest(rules),
+                out_path=a.out,
+                min_regions=a.min_regions,
+                min_blocks=a.min_blocks,
+                allowed_suites=("dev",),
+            )
         else:
             calibrate(a.scores, a.out)
         print(a.out)

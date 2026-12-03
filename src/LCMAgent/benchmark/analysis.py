@@ -47,6 +47,25 @@ def paired_interval(pairs, seed):
     return result
 
 
+def pair_agent_cost(left, right):
+    return {
+        key: left.get(key, 0) - right.get(key, 0)
+        for key in ("service_bits", "shadow_bits", "pilot_symbols", "monitor_pilot_symbols")
+    }
+
+
+def _cost_interval(values, seed):
+    if not values:
+        return {"clusters": 0}
+    arr = np.asarray(values, dtype=float)
+    out = {"clusters": len(arr), "mean_diff": average(arr), "ci": None}
+    if len(arr) > 1:
+        rng = np.random.default_rng(seed)
+        draw = rng.integers(len(arr), size=(10000, len(arr)))
+        out["ci"] = np.percentile(arr[draw].mean(1), [2.5, 97.5]).tolist()
+    return out
+
+
 def compare(scores, left, right, out):
     s = load_scores(scores)
     if left == right:
@@ -55,6 +74,7 @@ def compare(scores, left, right, out):
     b = s["runs"][right]["cases"]
     groups = defaultdict(dict)
     by_region = defaultdict(list)
+    cost_by_region = defaultdict(list)
     routes = []
     details = []
     individual = s["suite"] in ("controlled", "dev")
@@ -66,6 +86,7 @@ def compare(scores, left, right, out):
                 raise ValueError("nonpaired stations")
             if not m["D"]["n"]:
                 continue
+            cost_diff = pair_agent_cost(m, n)
             pair = [
                 relative_gain(m["D"]["u64"], n["D"]["u64"]),
                 m["shadow_bits"] - n["shadow_bits"],
@@ -80,6 +101,9 @@ def compare(scores, left, right, out):
                     diff_pct=pair[0],
                     diff_absolute=m["D"]["u64"] - n["D"]["u64"],
                     shadow_bit_diff=pair[1],
+                    pilot_symbol_diff=cost_diff["pilot_symbols"],
+                    monitor_pilot_diff=cost_diff["monitor_pilot_symbols"],
+                    service_bit_diff=cost_diff["service_bits"],
                 )
             )
             if individual:
@@ -87,6 +111,7 @@ def compare(scores, left, right, out):
                 k = m["parcel"]
                 groups[name][k] = pair
                 by_region[k].append(pair)
+                cost_by_region[k].append(cost_diff)
                 if name == "B":
                     groups[f"B/{x['initial']}"][k] = pair
         if not individual:
@@ -104,18 +129,26 @@ def compare(scores, left, right, out):
 
             routes.append(dict(case=x["id"], left=slices(x), right=slices(y)))
     intervals = {k: paired_interval(list(v.values()), s["seed"]) for k, v in groups.items()}
+    cost_intervals = {}
     if individual:
         if not by_region or any(len(v) != 3 for v in by_region.values()):
             raise ValueError("incomplete A/B/C paired blocks")
         intervals["ABC"] = paired_interval(
             [np.asarray(v, dtype=float).mean(axis=0) for v in by_region.values()], s["seed"]
         )
+        for cost_key in ("service_bits", "shadow_bits", "pilot_symbols", "monitor_pilot_symbols"):
+            per_region = [
+                float(np.mean([entry[cost_key] for entry in rows]))
+                for rows in cost_by_region.values()
+            ]
+            cost_intervals[cost_key] = _cost_interval(per_region, s["seed"])
     result = dict(
         scores_digest=digest(s),
         plan=s["plan"],
         left=left,
         right=right,
         intervals=intervals,
+        cost_intervals=cost_intervals,
         routes=routes,
         paired=details,
         by_condition_or_route={label: s["runs"][label]["by_condition"] for label in (left, right)},

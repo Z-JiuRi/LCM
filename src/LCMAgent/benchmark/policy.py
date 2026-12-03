@@ -2,13 +2,46 @@
 
 from dataclasses import asdict, replace
 
+from ..agent.model import NativeClient
+from ..agent.trace import TraceModel
 from ..policies.base import PolicyUnavailable
 from ..policies.llm import PROMPT, Config, validate_names
 from ..policies.rule import RulePolicy
+from ..policies.rule_agent import RuleSensingModelAdapter, RuleThresholds
 from ..policies.transcript import LLMPolicy
 from .artifacts import digest, read_json
 
-POLICIES = ("hold", "one-eg", "rule", "rule-adaptive", "rule-hold", "llm-live", "llm-replay")
+LEGACY_POLICIES = ("hold", "one-eg", "rule", "rule-adaptive", "rule-hold", "llm-live", "llm-replay")
+AGENT_POLICIES = ("rule-agent", "llm-agent-live", "llm-agent-replay")
+POLICIES = LEGACY_POLICIES + AGENT_POLICIES
+
+
+def is_agent_policy(kind: str) -> bool:
+    return kind in AGENT_POLICIES
+
+
+def make_agent_decider(
+    kind: str,
+    case_id: str,
+    *,
+    endpoint=None,
+    trace_reader=None,
+    thresholds: RuleThresholds | None = None,
+    client_factory=None,
+):
+    if kind == "rule-agent":
+        return RuleSensingModelAdapter(thresholds or RuleThresholds())
+    if kind == "llm-agent-replay":
+        if trace_reader is None:
+            raise ValueError("llm-agent-replay requires a per-case TraceReader")
+        return TraceModel(trace_reader)
+    if kind == "llm-agent-live":
+        if client_factory is not None:
+            return client_factory(case_id)
+        if endpoint is None:
+            raise ValueError("llm-agent-live requires endpoint configuration")
+        return NativeClient(endpoint, case_id=case_id)
+    raise ValueError(f"unknown Agent policy: {kind}")
 
 
 def model_card(profile):

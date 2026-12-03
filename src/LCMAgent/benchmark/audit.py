@@ -5,13 +5,19 @@ from functools import lru_cache
 
 import numpy as np
 
+from ..agent.contracts import BudgetConfig
 from ..engine.session import Rules
 from ..env.replay import ReplayRadio
-from .artifacts import digest
-from .policy import Policy, make_tape
+from .artifacts import digest, read_json
+from .policy import AGENT_POLICIES, Policy, make_tape
 from .runner import (
+    AgentCaseFactory,
+    _agent_trace_signature,
+    _StaticMemoryStub,
+    _StaticSkillsIndex,
     begin_window,
     confirmed,
+    episode_agent,
     initial_model,
     policy_threshold,
     start_session,
@@ -159,3 +165,165 @@ def audit(plan, bank, data, run, measure, run_path):
             raise ValueError("unused policy decision")
     if tape and digest(tape.complete()) != run["trace_digest"]:
         raise ValueError("run and LLM transcript digest differ")
+
+
+def _compare_optional_float(recorded, measured, label: str) -> None:
+    if recorded is None and measured is None:
+        return
+    if (
+        recorded is None
+        or measured is None
+        or not np.isclose(recorded, measured, rtol=1e-6, atol=1e-8)
+    ):
+        raise ValueError(f"recorded {label} differs from audited measurement")
+
+
+def audit_agent(plan, bank, data, run, run_path):
+    """零密钥离线复算 Agent 轨迹：在 :memory: SQLite 重演准入、测量、账单与完整工具调用。"""
+    if run.get("agent_trace_schema") != 1:
+        raise ValueError("unsupported Agent trace schema")
+    kind = run.get("policy")
+    if kind not in AGENT_POLICIES:
+        raise ValueError(f"unexpected policy for agent audit: {kind}")
+    pid = digest(plan)
+    vid = versions(bank)
+    if (
+        run["threshold"]
+        != policy_threshold(kind, run["threshold"], run["mask_intervals"], plan["suite"])
+        or run["plan"] != pid
+        or run["versions"] != vid
+        or run["inputs"] != data.fingerprints
+        or len(run["cases"]) != len(plan["cases"])
+    ):
+        raise ValueError("agent run does not match complete plan, inputs or bank")
+
+    budget = BudgetConfig(**run["budget"])
+    token_field = run.get("token_field", "max_tokens")
+    skills_index = run.get("skills_index", [])
+    skills_digest = run.get("skills_digest")
+    mem_id = run.get("memory_snapshot_id")
+
+    trace_cases = None
+    if kind.startswith("llm-agent-"):
+        trace_path = run_path.parent / run["trace_path"]
+        stored = read_json(trace_path)
+        if stored.get("schema") != 1:
+            raise ValueError("unsupported agent trace file schema")
+        expected_sig = _agent_trace_signature(
+            pid,
+            vid,
+            skills_digest=skills_digest,
+            memory_snapshot_id=mem_id,
+            token_field=token_field,
+            budget=budget,
+        )
+        if (
+            digest(stored) != run["trace_digest"]
+            or stored.get("signature") != expected_sig
+            or stored.get("model") != run.get("model")
+            or stored.get("token_field") != token_field
+        ):
+            raise ValueError("agent run and trace metadata or digest differ")
+        trace_cases = stored["cases"]
+    else:
+        trace_cases = {c["id"]: c.get("model_steps", []) for c in run["cases"]}
+
+    factory = AgentCaseFactory(
+        plan=plan,
+        bank=bank,
+        kind=kind,
+        threshold=run["threshold"],
+        budget=budget,
+        token_field=token_field,
+        state_dir=None,
+        skills=_StaticSkillsIndex(skills_index),
+        memory=_StaticMemoryStub(mem_id) if mem_id is not None else None,
+        trace_cases=trace_cases,
+        in_memory=True,
+        replay_reads_for_rule=(mem_id is not None),
+    )
+
+    for case, expected in zip(plan["cases"], run["cases"], strict=True):
+        repeated = episode_agent(bank, data, plan, case, factory)
+        if (repeated["id"], repeated["initial"], repeated["condition"]) != (
+            expected["id"],
+            expected["initial"],
+            expected["condition"],
+        ):
+            raise ValueError("wrong agent case identity or initial model")
+        if len(repeated["stations"]) != len(expected["stations"]):
+            raise ValueError("agent station count mismatch")
+
+        for st_rep, st_exp in zip(repeated["stations"], expected["stations"], strict=True):
+            for field in ("parcel", "cap", "pair", "distance", "entry", "active", "exit"):
+                if st_rep[field] != st_exp[field]:
+                    raise ValueError(f"agent station field '{field}' mismatch")
+            windows = plan["parcels"][st_rep["parcel"]]["windows"]
+            if len(st_rep["events"]) != len(st_exp["events"]) or len(st_rep["events"]) != len(
+                windows
+            ):
+                raise ValueError("agent window event count mismatch")
+
+            for rows, ev_rep, ev_exp in zip(
+                windows, st_rep["events"], st_exp["events"], strict=True
+            ):
+                exact_keys = (
+                    "index",
+                    "region",
+                    "active",
+                    "generation",
+                    "peer",
+                    "purpose",
+                    "reason",
+                    "trigger",
+                    "ack",
+                    "prepared",
+                    "decision",
+                    "confirmed",
+                    "monitor_requested",
+                    "service_bits",
+                    "shadow_bits",
+                    "pilot_symbols",
+                    "monitor_pilot_symbols",
+                    "stale_reports_dropped",
+                    "max_service_bits",
+                    "max_pair_bits",
+                )
+                for key in exact_keys:
+                    if ev_rep.get(key) != ev_exp.get(key):
+                        raise ValueError(
+                            f"agent event field '{key}' mismatch at window {ev_rep['index']}"
+                        )
+                if ev_rep.get("spatial_blocks") != ev_exp.get("spatial_blocks"):
+                    raise ValueError("agent spatial_blocks mismatch")
+                _compare_optional_float(ev_exp.get("low"), ev_rep.get("low"), "low")
+                _compare_optional_float(ev_exp.get("high"), ev_rep.get("high"), "high")
+                _compare_optional_float(
+                    ev_exp.get("service_quality"),
+                    ev_rep.get("service_quality"),
+                    "service_quality",
+                )
+                # 显式账单守恒检查：无配对时零影子反馈；监测窗按 N*8*4 计费，非监测窗为零
+                if ev_exp["peer"] is None:
+                    if (
+                        ev_exp["shadow_bits"] != 0
+                        or ev_exp["max_pair_bits"] != 0
+                        or ev_exp["pilot_symbols"] != 0
+                    ):
+                        raise ValueError("non-zero paired bill on service-only window")
+                expected_mon_pilots = len(rows) * 8 * 4 if ev_exp["monitor_requested"] else 0
+                if ev_exp["monitor_pilot_symbols"] != expected_mon_pilots:
+                    raise ValueError("monitor_pilot_symbols differs from frozen pilot schedule")
+
+        rep_steps = repeated["model_steps"]
+        exp_steps = expected.get("model_steps", [])
+        if len(rep_steps) != len(exp_steps):
+            raise ValueError("agent model_steps count mismatch")
+        for s_rep, s_exp in zip(rep_steps, exp_steps, strict=True):
+            for key in ("window_id", "step", "revision", "request_sha256", "status", "tool_count"):
+                if s_rep.get(key) != s_exp.get(key):
+                    raise ValueError(f"agent model_step '{key}' mismatch")
+            if s_rep.get("reply") != s_exp.get("reply"):
+                raise ValueError("agent model_step reply mismatch")
+
+    factory.verify_trace_fully_consumed()

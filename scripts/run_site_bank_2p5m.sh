@@ -203,18 +203,29 @@ worker() {
 copy_project() (
     [[ ! -L "$project" && -d "$source_project" && -d "$project" ]] || die "源或目标目录无效"
     [[ "$(realpath "$source_project")" != "$(realpath "$project")" ]] || die "源和目标指向同一目录"
-    local -a entries=() opts=(-aH --no-owner --no-group)
-    local difference
+    # 保留整个工作树和 Git 仓库，排除旧同步留下的临时备份及 Git 写锁。
+    local -a entries=() opts=(-aH --no-owner --no-group --chmod=Du+rwx
+                            --exclude='/.git/lcm-sync-*/' --exclude='/.git/index.lock'
+                            --partial-dir=.site-bank-rsync-partial)
+    local difference attempt status
     shopt -s dotglob nullglob
     entries=("$source_project"/*)
     ((${#entries[@]} > 0)) || die "源项目为空"
-    rsync "${opts[@]}" --partial-dir=.site-bank-rsync-partial --info=progress2,stats2 -- "${entries[@]}" "$project/"
-    difference=$(rsync "${opts[@]}" --partial-dir=.site-bank-rsync-partial \
-        --dry-run --itemize-changes -- "${entries[@]}" "$project/")
-    if [[ -n "$difference" ]]; then
-        printf '%s\n' "$difference" >&2
-        die "复制后仍存在差异，检查源目录是否正在变动"
-    fi
+    for attempt in 1 2 3; do
+        status=0
+        rsync "${opts[@]}" --info=progress2,stats2 -- "${entries[@]}" "$project/" || status=$?
+        if ((status == 0)); then
+            if difference=$(rsync "${opts[@]}" --dry-run --itemize-changes -- "${entries[@]}" "$project/"); then
+                [[ -z "$difference" ]] && break
+                printf '%s\n' "$difference" >&2
+            fi
+        elif ((status != 23 && status != 24)); then
+            die "复制失败，rsync 退出码 $status"
+        fi
+        ((attempt < 3)) || die "三次增量复制后仍未通过校验"
+        printf '再次核对并增量复制。\n' >&2
+        sleep 10
+    done
     printf '%s\n' "$(date -Is)" >"$run_root/copy.complete.tmp"
     mv -T "$run_root/copy.complete.tmp" "$run_root/copy.complete"
 )
@@ -282,13 +293,12 @@ PY
 }
 
 make_csi() {
-    local attempt uuid0 uuid1 gpu0_fd gpu1_fd
+    local attempt uuid0 uuid1 gpu0_fd gpu1_fd rt_slots
     attempt=$(case_path csi)
     if [[ -n "$attempt" ]] && complete_rt "$attempt/output" "$geometry" 2>/dev/null; then
         csi="$attempt/output"
         return
     fi
-    attempt=$(new_attempt csi)
     lock_gpu 0 gpu0_fd
     lock_gpu 1 gpu1_fd
     uuid0=$(gpu_uuid 0) || die "vipa-137 GPU 0 不可用"
@@ -296,7 +306,7 @@ make_csi() {
     # 沿用旧批次物理参数和 32 UE 批次，仅调整几何密度及 GPU 调度。
     local -a args=(
         --geometry "$geometry" --deployment "$project/data/cities/city-1km/bs-deployment.json"
-        --output "$attempt/output" --gpus "$uuid0" "$uuid1" --workers-per-gpu 5
+        --gpus "$uuid0" "$uuid1"
         --task-granularity batch --chunk 32 --samples-per-src 100000 --max-depth 7
         --max-num-paths-per-src 200000 --propagation-profile source-informed
         --diffraction --no-edge-diffraction --diffuse-reflection --no-refraction
@@ -306,16 +316,39 @@ make_csi() {
         --convention centered --coefficient-mode physical-baseband --normalization unit
         --delay-window none --raw-compression compressed --disk-reserve-gib 100
     )
-    printf '生成全量 CSI，日志 %s/run.log\n' "$attempt" >&2
-    run_logged "$attempt/run.log" env CUDA_VISIBLE_DEVICES="$uuid0,$uuid1" \
-        "$python" -Bu "$rt_dir/generate_city_csi.py" "${args[@]}" --dry-run \
-        || die "CSI 参数或几何预检失败，见 $attempt/run.log"
-    run_logged "$attempt/run.log" env CUDA_VISIBLE_DEVICES="$uuid0,$uuid1" \
-        "$python" -Bu "$rt_dir/generate_city_csi.py" "${args[@]}" \
-        || die "CSI 生成失败，见 $attempt/run.log"
-    complete_rt "$attempt/output" "$geometry"
-    exec {gpu0_fd}>&- {gpu1_fd}>&-
-    csi="$attempt/output"
+    for rt_slots in 5 2 1; do
+        attempt=$(new_attempt csi)
+        printf '生成全量 CSI（每卡 %s 个 RT 进程），日志 %s/run.log\n' "$rt_slots" "$attempt" >&2
+        run_logged "$attempt/run.log" env CUDA_VISIBLE_DEVICES="$uuid0,$uuid1" \
+            "$python" -Bu "$rt_dir/generate_city_csi.py" "${args[@]}" \
+            --output "$attempt/output" --workers-per-gpu "$rt_slots" --dry-run \
+            || die "CSI 参数或几何预检失败，见 $attempt/run.log"
+        if run_logged "$attempt/run.log" env CUDA_VISIBLE_DEVICES="$uuid0,$uuid1" \
+            "$python" -Bu "$rt_dir/generate_city_csi.py" "${args[@]}" \
+            --output "$attempt/output" --workers-per-gpu "$rt_slots"; then
+            complete_rt "$attempt/output" "$geometry"
+            exec {gpu0_fd}>&- {gpu1_fd}>&-
+            csi="$attempt/output"
+            return
+        fi
+        # 只在资源耗尽或工作进程异常退出时降并发，保留原批大小、种子和搜索参数。
+        if ((rt_slots == 1)) || ! grep -Eqi \
+            'out of memory|std::bad_alloc|CUDA_ERROR_OUT_OF_MEMORY|BrokenProcessPool' "$attempt/run.log"; then
+            die "CSI 生成失败，见 $attempt/run.log"
+        fi
+        printf 'RT 资源不足或工作进程退出，降低 RT 并发后重试。\n' >&2
+    done
+}
+
+run_training_workers() {
+    bash "$entry" --worker 0 &
+    owned+=("$!")
+    bash "$entry" --worker 1 &
+    owned+=("$!")
+    # 使用远端 PTY，使本地 SSH 退出时远端 worker 收到挂断信号。
+    ssh -tt "${ssh_options[@]}" "$remote_endpoint" "stty -onlcr && exec bash '$entry' --worker 2" &
+    owned+=("$!")
+    wait_owned
 }
 
 execute_pipeline() {
@@ -329,7 +362,10 @@ execute_pipeline() {
     mkdir -p "$run_root/logs"
     [[ "$(realpath -- "$run_root")" == "$run_root" ]] || die "工作目录必须位于 $project 内"
     exec {PIPELINE_FD}>"$run_root/pipeline.lock"
-    flock -n "$PIPELINE_FD" || die "已有同一流水线在运行"
+    if ! flock -n "$PIPELINE_FD"; then
+        printf '等待上一轮释放流水线锁。\n' >&2
+        flock "$PIPELINE_FD" || die "无法获取流水线锁"
+    fi
     exec > >(tee -a "$run_root/pipeline.log") 2>&1
     trap stop_owned HUP INT TERM
 
@@ -381,14 +417,11 @@ PY
     printf '%s\n' "$csi" >"$run_root/training.ready.tmp"
     mv -T "$run_root/training.ready.tmp" "$run_root/training.ready"
 
-    bash "$entry" --worker 0 &
-    owned+=("$!")
-    bash "$entry" --worker 1 &
-    owned+=("$!")
-    # 使用远端 PTY，使本地 SSH 退出时远端 worker 收到挂断信号。
-    ssh -tt "${ssh_options[@]}" "$remote_endpoint" "stty -onlcr && exec bash '$entry' --worker 2" &
-    owned+=("$!")
-    wait_owned || die "部分训练失败；请查看 $run_root/logs，再用同一命令继续"
+    if ! run_training_workers; then
+        printf '部分训练失败，30 秒后重试，跳过已经完成的任务。\n' >&2
+        sleep 30
+        run_training_workers || die "训练重试后仍有失败任务，见 $run_root/logs"
+    fi
     PYTHONPATH="$torch_packages" "$python" -B - "$run_root" <<'PY'
 from pathlib import Path
 import sys

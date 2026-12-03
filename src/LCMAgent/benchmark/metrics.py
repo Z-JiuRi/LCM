@@ -50,6 +50,7 @@ def totals(stations):
         "service_bits",
         "shadow_bits",
         "pilot_symbols",
+        "monitor_pilot_symbols",
         "validations",
         "confirms",
         "rollbacks",
@@ -61,7 +62,23 @@ def totals(stations):
         "service_reports",
         "windows",
     )
-    result = {k: sum(t[k] for t in stations) for k in keys}
+    result = {k: sum(t.get(k, 0) for t in stations) for k in keys}
+    agent_stations = [s for s in stations if s.get("agent_mode")]
+    if agent_stations:
+        steps = [m for s in agent_stations for m in s["model_steps"]]
+        provider = [m["reply"] for s in agent_stations if s["llm"]
+                    for m in s["model_steps"] if m["reply"]]
+        usage = [r["usage"]["total_tokens"] for r in provider if "total_tokens" in r["usage"]]
+        latency_agent = [r["elapsed_ms"] for r in provider]
+        result["agent_steps"] = dict(
+            decisions=len({(i, m["window"]) for i, s in enumerate(agent_stations)
+                           for m in s["model_steps"]}),
+            model_steps=len(steps), provider_calls=len(provider),
+            tool_calls=sum(len(m["reply"]["calls"]) for m in steps if m["reply"]),
+            tokens=sum(usage) if usage else None,
+            latency_ms_p50_p95=(np.percentile(latency_agent, [50, 95]).tolist()
+                                if latency_agent else None),
+        )
     scored = [t for t in stations if t["D"]["n"]]
     filt = [t for t in scored if t["D25"]["adequate"]]
     calls = [c for t in stations for c in t["calls"]]

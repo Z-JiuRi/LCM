@@ -9,6 +9,7 @@ from pathlib import Path
 
 import torch
 
+from .agent.integration import AGENT_POLICIES, ensure_paths, run_scenario, settings
 from .bank.registry import Bank
 from .env.replay import replay
 from .policies.llm import DEFAULT_ENV, PROMPT, Config, fingerprint
@@ -27,7 +28,7 @@ def parse_args(argv):
     replaying.add_argument("--scenario", required=True, type=Path, help="含地块窗口和预算的 JSON")
     replaying.add_argument("--output", required=True, type=Path, help="回放记录 JSON 新文件")
     replaying.add_argument(
-        "--policy", choices=("rule", "rule-adaptive", "llm-live", "llm-replay"), default="rule"
+        "--policy", choices=("rule", "rule-adaptive", "llm-live", "llm-replay", *AGENT_POLICIES), default="rule"
     )
     replaying.add_argument(
         "--env-file", type=Path, help="在线模式的配置，默认使用模块目录下的 .env"
@@ -35,6 +36,11 @@ def parse_args(argv):
     replaying.add_argument(
         "--policy-trace", type=Path, help="在线新建或离线读取的公开决策记录 JSONL"
     )
+    replaying.add_argument("--agent-state", type=Path)
+    replaying.add_argument("--resume-agent", action="store_true")
+    replaying.add_argument("--memory-snapshot", type=Path)
+    replaying.add_argument("--monitor-pilots", type=int)
+    replaying.add_argument("--agent-token-field", choices=("max_tokens", "max_completion_tokens"))
     return parser.parse_args(argv)
 
 
@@ -68,6 +74,27 @@ def run(args):
     if not isinstance(scenario, dict) or {"policy", "adaptive"} & scenario.keys():
         raise ValueError("scenario must be a JSON object containing replay parameters")
     base = args.scenario.resolve().parent
+    if args.policy in AGENT_POLICIES:
+        trace = args.policy_trace or args.output.with_suffix(".agent-trace.json")
+        ensure_paths(args.output, trace, args.agent_state, args.policy, args.resume_agent)
+        opts = settings(
+            4096 if args.monitor_pilots is None else args.monitor_pilots,
+            args.agent_token_field or "max_tokens",
+        )
+        result = run_scenario(
+            bank, base, scenario, args.policy, env=args.env_file, trace=trace,
+            state=args.agent_state, resume=args.resume_agent, memory=args.memory_snapshot,
+            options=opts,
+        )
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        with args.output.open("x", encoding="utf-8") as stream:
+            json.dump(result, stream, ensure_ascii=False, allow_nan=False, indent=2)
+            stream.write("\n")
+        print(args.output)
+        return 0
+    if (args.agent_state or args.resume_agent or args.memory_snapshot
+            or args.monitor_pilots is not None or args.agent_token_field):
+        raise ValueError("Agent 选项仅适用于 Agent 策略")
     if args.env_file and args.policy != "llm-live":
         raise ValueError("--env-file applies only to llm-live")
     summary = {}

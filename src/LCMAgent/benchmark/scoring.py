@@ -7,6 +7,8 @@ from pathlib import Path
 
 import numpy as np
 
+from ..agent.integration import AGENT_POLICIES, audit_benchmark
+
 from .artifacts import digest, file_digest, output_dir, read_json, write_json
 from .audit import audit, paired_measurements
 from .metrics import area, average, relative_gain, totals
@@ -31,7 +33,10 @@ def score(plan_dir, bank, files, out):
     judge = Judge(bank, data, plan["seed"])
     measure = paired_measurements(plan, bank, data)
     for r, f in zip(runs, files, strict=True):
-        audit(plan, bank, data, r, measure, Path(f))
+        if r["policy"] in AGENT_POLICIES or "agent_trace_schema" in r:
+            audit_benchmark(plan, bank, data, r, Path(f))
+        else:
+            audit(plan, bank, data, r, measure, Path(f))
     if set(drows) != set(plan["parcels"]):
         raise ValueError("incomplete private parcel list")
     for name, part in plan["parcels"].items():
@@ -143,11 +148,12 @@ def score(plan_dir, bank, files, out):
                         for c in calls
                     ]
                     cost = {
-                        k: sum(e[k] for e in ev)
+                        k: sum(e.get(k, 0) for e in ev)
                         for k in (
                             "service_bits",
                             "shadow_bits",
                             "pilot_symbols",
+                            "monitor_pilot_symbols",
                             "stale_reports_dropped",
                         )
                     }
@@ -168,6 +174,9 @@ def score(plan_dir, bank, files, out):
                         forced=int(force),
                         switchbacks=back,
                         calls=calls,
+                        model_steps=[m for m in case.get("model_steps", [])
+                                     if ev[0]["index"] <= m["window"] <= ev[-1]["index"]],
+                        agent_mode="agent_trace_schema" in r,
                         windows=len(ev),
                         service_reports=sum(len(s["u64"]) for s in observed_service),
                         service_u64=average(np.concatenate([s["u64"] for s in observed_service])),
@@ -176,7 +185,8 @@ def score(plan_dir, bank, files, out):
                         service_energy=ac_energy,
                         rejections=sum(e["decision"] == "reject" for e in ev),
                         inconclusive=sum(e["decision"] == "inconclusive" for e in ev),
-                        llm=r["policy"].startswith("llm-"),
+                        llm=(r["model"] != "rule-agent" if "agent_trace_schema" in r
+                             else r["policy"].startswith("llm-")),
                         first_probe=next(
                             (
                                 {k: e.get(k) for k in ("low", "high", "spatial_blocks", "decision")}

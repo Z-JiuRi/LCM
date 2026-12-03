@@ -165,7 +165,7 @@ class Session:
             return [], "invalid_proposal"
         return list(proposal), "policy_hold" if not proposal else None
 
-    def begin(self, region, cap, pair_cap, *, ack=None, link_bad=False):
+    def _advance_boundary(self, region, cap, pair_cap, *, ack=None, link_bad=False):
         if self.open_window is not None:
             raise ValueError("previous window must be closed")
         if not region or any(type(v) is not int or v < 0 for v in (cap, pair_cap)):
@@ -210,6 +210,12 @@ class Session:
                 reason = "ack_missing_or_stale"
                 self.resume_at = self.index + self.rules.cooldown
                 self.queue.clear()
+        return feasible, changed, trigger, reason
+
+    def begin(self, region, cap, pair_cap, *, ack=None, link_bad=False):
+        feasible, changed, trigger, reason = self._advance_boundary(
+            region, cap, pair_cap, ack=ack, link_bad=link_bad
+        )
         peer, purpose = None, "service"
         if self.previous is not None:
             peer, purpose = self.previous, "postcheck"

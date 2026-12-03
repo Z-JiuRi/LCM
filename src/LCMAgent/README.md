@@ -64,3 +64,30 @@ python -m src.LCMAgent bank-replay --bank "$BANK" --scenario "$SCENE" \
 ## 区域 CSI 模型管理 benchmark
 
 从项目根目录运行 `python -m src.LCMAgent.benchmark --help`。一次 `prepare` 为所有策略冻结同一批地块、在线窗口与留出位置。每个策略分别 `run`，收齐在线记录后统一 `score`，再用 `compare` 对同一评分包里的两个策略作配对比较。校准规则阈值使用 `dev` 套件。命令示例、套件定义和评分口径见[实现规格](../../docs/设计草案/Benchmark代码实现.md)。
+
+## 工具型 Agent 回放
+
+`rule-agent` 与 `llm-agent-live` 使用同一套无线动作、窗口准入与记账。
+规则入口可以先用来检查流程。在线入口使用支持原生工具调用的 Chat Completions
+端点，复用上文的环境文件。`--agent-token-field` 可选择端点使用的输出上限字段。
+下面的命令从仓库根执行，路径指向已有场景、模型库以及尚未创建的结果文件。
+
+```sh
+python -m src.LCMAgent bank-replay --bank "$BANK" --scenario "$SCENARIO" \
+  --policy rule-agent --monitor-pilots 1024 --output "$OUT" --policy-trace "$TRACE"
+python -m src.LCMAgent bank-replay --bank "$BANK" --scenario "$SCENARIO" \
+  --policy llm-agent-replay --policy-trace "$TRACE" --output "$REPLAY"
+```
+
+监测预算按导频符号计量，按题生效，和成对验证窗口配额分开。监测结算后可在下一
+合法窗口重新决定。模型可以查询候选和已结算证据、加载 CSI Skill、查询冻结经验，
+以及单独申请监测、试探或保持。动作、回执和对应工具消息一起提交。当启用
+`--agent-state <目录>` 时，每题使用独立 SQLite 状态。中断后带相同输入和配置、
+同一状态目录及原轨迹路径运行 `--resume-agent`，结果使用尚未创建的文件路径。
+
+Benchmark 采用相同的 Agent 策略名，轨迹参数为 `--trace`。公开窗口执行和离线
+核验先于独立留出评分。报告分开累计业务 bit、影子 bit、配对导频、监测导频和
+模型调用。在开发计划上用 `benchmark promote-memory --plan ... --bank ...
+--runs ... --out ...` 发布经审计的经验快照，并用 `--memory-snapshot ...` 在
+其他运行挂载。正式题共用只读快照，拒绝与经验来源重叠的地块。无线数据与私有
+评分由回放和评分模块持有。当前验收使用本地合成信道和工具端点，不涉及空口部署。

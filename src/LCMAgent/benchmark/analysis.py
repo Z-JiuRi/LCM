@@ -17,7 +17,7 @@ def load_scores(directory):
     return result
 
 
-def paired_interval(pairs, seed):
+def paired_interval(pairs, seed, *, monitor_aware=False):
     if not pairs:
         return {"clusters": 0}
     a = np.array(pairs, dtype=float)
@@ -35,10 +35,16 @@ def paired_interval(pairs, seed):
         draw = rng.integers(len(a), size=(10000, len(a)))
         cost = np.percentile(a[draw, 1].mean(1), [2.5, 97.5]).tolist()
         result["shadow_bit_ci"] = cost
+        pilot_no_increase = True
+        if monitor_aware:
+            monitor_ci = np.percentile(a[draw, 4].mean(1), [2.5, 97.5]).tolist()
+            paired_ci = np.percentile(a[draw, 5].mean(1), [2.5, 97.5]).tolist()
+            pilot_no_increase = monitor_ci[1] <= 0 and paired_ci[1] <= 0
+            result.update(monitor_pilot_ci=monitor_ci, paired_pilot_ci=paired_ci)
         if quality_defined:
             quality = np.percentile(a[draw, 0].mean(1), [2.5, 97.5]).tolist()
             result["utility_ci"] = quality
-            if quality[0] > -0.5 and cost[1] < 0:
+            if quality[0] > -0.5 and cost[1] < 0 and pilot_no_increase:
                 result["verdict"] = "quality_noninferior_less_shadow"
             elif np.all(a[:, 2:] == 0) and quality[0] >= -0.5 and quality[1] <= 0.5:
                 result["verdict"] = "equivalent_at_zero_probes"
@@ -53,6 +59,8 @@ def compare(scores, left, right, out):
         raise ValueError("supply two distinct labels")
     a = s["runs"][left]["cases"]
     b = s["runs"][right]["cases"]
+    monitor_aware = any(t.get("agent_mode") for cases in (a, b)
+                        for case in cases for t in case["stations"])
     groups = defaultdict(dict)
     by_region = defaultdict(list)
     routes = []
@@ -72,6 +80,12 @@ def compare(scores, left, right, out):
                 m["validations"],
                 n["validations"],
             ]
+            if monitor_aware:
+                pair.extend([
+                    m["monitor_pilot_symbols"] - n["monitor_pilot_symbols"],
+                    m["pilot_symbols"] - n["pilot_symbols"],
+                    m["monitor_pilot_symbols"], n["monitor_pilot_symbols"],
+                ])
             details.append(
                 dict(
                     case=x["id"],
@@ -103,12 +117,14 @@ def compare(scores, left, right, out):
                 return {k: totals(v) for k, v in parts.items() if v}
 
             routes.append(dict(case=x["id"], left=slices(x), right=slices(y)))
-    intervals = {k: paired_interval(list(v.values()), s["seed"]) for k, v in groups.items()}
+    intervals = {k: paired_interval(list(v.values()), s["seed"], monitor_aware=monitor_aware)
+                 for k, v in groups.items()}
     if individual:
         if not by_region or any(len(v) != 3 for v in by_region.values()):
             raise ValueError("incomplete A/B/C paired blocks")
         intervals["ABC"] = paired_interval(
-            [np.asarray(v, dtype=float).mean(axis=0) for v in by_region.values()], s["seed"]
+            [np.asarray(v, dtype=float).mean(axis=0) for v in by_region.values()], s["seed"],
+            monitor_aware=monitor_aware
         )
     result = dict(
         scores_digest=digest(s),

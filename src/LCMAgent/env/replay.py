@@ -104,7 +104,21 @@ class ReplayRadio:
         decoded = receive(receiver, expected, tag, payload).cpu().numpy()
         return decoded[:, 0] + 1j * decoded[:, 1], bits, dropped
 
-    def measure(self, window, clean, rows, delays, positions, rules, delayed=False):
+    def packet_checkpoint(self):
+        if self.last_packet is None:
+            return None
+        tag, _, count = self.last_packet
+        return dict(tag=asdict(tag), count=count)
+
+    def restore_packet(self, checkpoint):
+        # 恢复的只有前一窗口的报告标识。迟到包先验版本和窗口，永远不解码其载荷。
+        self.last_packet = (
+            None if checkpoint is None else
+            (ReportTag(**checkpoint["tag"]), None, checkpoint["count"])
+        )
+
+    def measure(self, window, clean, rows, delays, positions, rules, delayed=False,
+                *, monitor_requested=None):
         # 仅在环境内用 sidecar 恢复原始相位；固定归一化信道功率模拟给定 SNR。
         grid = np.array(self.bank.frequency_grid_hz)
         restore = np.exp(-2j * np.pi * delays[:, None, None] * grid).astype(np.complex64)
@@ -140,7 +154,7 @@ class ReplayRadio:
             max_service_bits=int(service.max()),
             max_pair_bits=0,
         )
-        if rules.quality_floor is not None:
+        if (rules.quality_floor is not None if monitor_requested is None else monitor_requested):
             tones = np.arange(0, NC, 8)
             received = simulate_link_pilots(
                 h,

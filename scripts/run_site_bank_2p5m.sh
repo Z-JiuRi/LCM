@@ -6,8 +6,7 @@ shopt -s inherit_errexit
 
 source_project=/nfs5/zxd/Huawei/LCM
 project=/nfs8/zxd/Huawei/LCM
-env_root=/nfs5/zxd/.envs/miniconda3
-env_path="$env_root/envs/lcm"
+env_path=/nfs5/zxd/.envs/miniconda3/envs/lcm
 python="$env_path/bin/python"
 torch_packages=/nfs5/zxd/.envs/lcm-packages/universalnet
 run_root="$project/exps/site-bank-1km-2p5m"
@@ -57,13 +56,11 @@ usage() {
         '  --execute    在 vipa-137 执行；同一命令可继续已有运行。'
 }
 
-activate_env() {
-    # shellcheck disable=SC1091
-    source "$env_root/etc/profile.d/conda.sh"
-    local had_nounset=0
-    if [[ $- == *u* ]]; then had_nounset=1; set +u; fi
-    conda activate "$env_path"
-    if ((had_nounset)); then set -u; fi
+prepare_env() {
+    [[ -x "$python" ]] || die "缺少 lcm Python：$python"
+    # 使用 lcm 自带的软件包及节点驱动，避免继承交互式环境的库路径。
+    export PATH="$env_path/bin:$PATH"
+    unset PYTHONHOME PYTHONPATH LD_LIBRARY_PATH
 }
 
 remote() {
@@ -191,7 +188,7 @@ worker() {
         || die "未分配 $host GPU $card"
     [[ -s "$run_root/training.ready" && -s "$run_root/jobs.tsv" ]] || die "CSI 或训练划分未通过先决校验"
     cd "$project"
-    activate_env
+    prepare_env
     lock_gpu "$card" gpu_fd
     uuid=$(gpu_uuid "$card") || die "$host GPU $card 不可用"
     owned=()
@@ -322,7 +319,7 @@ make_csi() {
 }
 
 execute_pipeline() {
-    local geometry csi launcher uuid0 uuid1 uuid2
+    local geometry csi launcher uuid0 uuid1 uuid2 uuid
     [[ "$host" == vipa-137 ]] || die "请在 vipa-137 启动主入口"
     [[ -d "$project" && -w "$project" && ! -L "$project" ]] || die "需要已创建且可写的 $project"
     launcher=$(realpath -- "${BASH_SOURCE[0]}")
@@ -340,7 +337,7 @@ execute_pipeline() {
     [[ "$(remote 'hostname -s')" == vipa-106 ]] || die "远端训练节点身份不符"
     remote "test -r '$run_root/known_hosts' && test -w '$run_root'" \
         || die "两台服务器需要共享可写的 /nfs8 实验目录"
-    activate_env
+    prepare_env
     uuid0=$(gpu_uuid 0) || die "vipa-137 GPU 0 不可用"
     uuid1=$(gpu_uuid 1) || die "vipa-137 GPU 1 不可用"
     uuid2=$(remote 'nvidia-smi -i 2 --query-gpu=uuid --format=csv,noheader')
@@ -348,11 +345,27 @@ execute_pipeline() {
     CUDA_VISIBLE_DEVICES="$uuid0,$uuid1" PYTHONPATH="$torch_packages" "$python" -B \
         -c 'import numpy, torch; assert torch.cuda.device_count() == 2' \
         || die "vipa-137 的训练环境无法使用指定 CUDA 卡"
-    remote "env CUDA_VISIBLE_DEVICES=$uuid2 PYTHONPATH=$torch_packages $python -B -c 'import numpy, torch; assert torch.cuda.device_count() == 1'" \
+    remote "env -u PYTHONHOME -u LD_LIBRARY_PATH CUDA_VISIBLE_DEVICES=$uuid2 PYTHONPATH=$torch_packages $python -B -c 'import numpy, torch; assert torch.cuda.device_count() == 1'" \
         || die "vipa-106 的训练环境无法使用指定 CUDA 卡"
-    CUDA_VISIBLE_DEVICES="$uuid0" "$python" -B -c \
-        "from shapely import constrained_delaunay_triangles; import mitsuba as mi; mi.set_variant('$rt_variant'); import sionna.rt" \
-        || die "vipa-137 的 CSI 预检无法加载指定的 RT 后端"
+    for uuid in "$uuid0" "$uuid1"; do
+        CUDA_VISIBLE_DEVICES="$uuid" "$python" -B - "$rt_variant" <<'PY' \
+            || die "vipa-137 的 CSI 预检无法使用 $uuid 上的 OptiX"
+import sys
+import drjit as dr
+import mitsuba as mi
+import numpy as np
+from shapely import constrained_delaunay_triangles
+
+mi.set_variant(sys.argv[1])
+from sionna.rt import PathSolver
+
+with dr.scoped_set_flag(dr.JitFlag.ForceOptiX, True):
+    value = dr.copysign(dr.opaque(mi.Float, 1.25), dr.opaque(mi.Float, -1.0))
+    dr.eval(value)
+    dr.sync_thread()
+    np.testing.assert_array_equal(np.array(value), [-1.25])
+PY
+    done
     if [[ ! -s "$run_root/copy.complete" ]]; then
         printf '复制项目到 %s\n' "$project"
         copy_project

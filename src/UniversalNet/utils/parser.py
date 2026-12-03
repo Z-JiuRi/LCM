@@ -48,6 +48,9 @@ def parse_args(argv=None):
     p.add_argument("--gpu", type=int, default=0)
     p.add_argument("--evaluate", action="store_true")
     p.add_argument("--pretrained")
+    p.add_argument("--eval_interval", type=int, default=1, help="validate every N epochs (and at the final epoch)")
+    p.add_argument("--eval_test", action="store_true", help="also log held-out test metrics at each validation")
+    p.add_argument("--resume", action="store_true", help="resume an --eval_test training run from last.pth")
     args = p.parse_args(argv)
     if bool(args.manifest) == bool(args.data_manifest):
         p.error("provide one TXT manifest path")
@@ -70,6 +73,12 @@ def parse_args(argv=None):
         p.error("num_blocks must be nonnegative")
     if args.evaluate and not args.pretrained:
         p.error("--evaluate requires --pretrained")
+    if args.eval_interval < 1:
+        p.error("--eval_interval must be positive")
+    if args.evaluate and args.eval_test:
+        p.error("--eval_test is for training")
+    if args.resume and (not args.eval_test or args.pretrained or args.workers != 0):
+        p.error("--resume requires --eval_test, --workers 0 and no --pretrained")
     return args
 
 

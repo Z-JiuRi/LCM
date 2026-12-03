@@ -2,6 +2,7 @@
 
 from collections import Counter
 import json
+import os
 from pathlib import Path
 
 import torch
@@ -101,6 +102,12 @@ class Tester:
         return metrics
 
 
+def save_checkpoint(path, payload):
+    temporary = path.with_name(path.name + ".tmp")
+    torch.save(payload, temporary)
+    os.replace(temporary, path)
+
+
 class Trainer:
     """逐轮训练并在验证集上选最佳 NMSE 权重。"""
 
@@ -111,12 +118,27 @@ class Trainer:
         self.save_path = Path(save_path)
         self.checkpoint_metadata = checkpoint_metadata or {}
 
-    def loop(self, epochs, train_loader, val_loader):
+    def loop(self, epochs, train_loader, val_loader, *, eval_interval=1, test_loader=None, resume=False):
         best, history = float("inf"), []
+        best_slot = None
+        last_path = self.save_path / "last.pth"
+        cuda_devices = [self.device.index] if self.device.type == "cuda" else []
+        if resume and last_path.exists():
+            saved = torch.load(last_path, weights_only=True, map_location="cpu")
+            self.model.load_state_dict(saved["state_dict"])
+            self.optimizer.load_state_dict(saved["optimizer"])
+            self.scheduler.load_state_dict(saved["scheduler"])
+            best, best_slot, history = saved["best"], saved["best_slot"], saved["history"]
+            if (len(history) != saved["epoch"] or best_slot not in ("best-a.pth", "best-b.pth")
+                    or not (self.save_path / best_slot).is_file()):
+                raise ValueError("inconsistent last checkpoint or missing validation checkpoint")
+            torch.set_rng_state(saved["torch_rng"])
+            if cuda_devices:
+                torch.cuda.set_rng_state(saved["cuda_rng"], self.device)
         tester = Tester(self.model, self.device, self.criterion)
         feedback = hasattr(self.model, "training_loss")
         train_metric = "train_cluster_mse" if feedback and self.model.eg is not None else "train_mse"
-        for epoch in range(1, epochs + 1):
+        for epoch in range(len(history) + 1, epochs + 1):
             self.model.train()
             total, count, steps = 0., 0, 0
             for batch in train_loader:
@@ -136,16 +158,37 @@ class Trainer:
                 steps += 1
             if not count:
                 raise ValueError("Empty training dataset")
-            val = tester(val_loader)
-            record = {"epoch": epoch, train_metric: total / count, "steps": steps, "validation": val}
+            record = {"epoch": epoch, train_metric: total / count, "steps": steps}
             history.append(record)
+            if epoch % eval_interval == 0 or epoch == epochs:
+                val = record["validation"] = tester(val_loader)
+                if test_loader is not None:
+                    # 测试读数旁路记录，保持下一轮训练的随机状态。
+                    with torch.random.fork_rng(devices=cuda_devices):
+                        record["test"] = tester(test_loader)
+                current = dict(epoch=epoch, state_dict=self.model.state_dict(),
+                               optimizer=self.optimizer.state_dict(),
+                               scheduler=self.scheduler.state_dict())
+                if val["nmse_db"] < best:
+                    best = val["nmse_db"]
+                    if test_loader is not None:
+                        # 交替保存最佳权重；last 提交前保留它引用的旧槽位。
+                        best_slot = "best-b.pth" if best_slot == "best-a.pth" else "best-a.pth"
+                    name = best_slot or "best_nmse.pth"
+                    save_checkpoint(self.save_path / name, {
+                        **current, "best_nmse": {"nmse": best, "epoch": epoch},
+                        "selection_split": "validation", **self.checkpoint_metadata,
+                    })
+                if test_loader is not None:
+                    save_checkpoint(last_path, dict(
+                        current, best=best, best_slot=best_slot, history=history,
+                        torch_rng=torch.get_rng_state(),
+                        cuda_rng=torch.cuda.get_rng_state(self.device) if cuda_devices else None,
+                    ))
             logger.info(json.dumps(record))
-            if val["nmse_db"] < best:
-                best = val["nmse_db"]
-                torch.save({
-                    "epoch": epoch, "state_dict": self.model.state_dict(),
-                    "optimizer": self.optimizer.state_dict(), "scheduler": self.scheduler.state_dict(),
-                    "best_nmse": {"nmse": best, "epoch": epoch}, "selection_split": "validation",
-                    **self.checkpoint_metadata,
-                }, self.save_path / "best_nmse.pth")
+        if best_slot is not None:
+            link = self.save_path / "best_nmse.pth.tmp"
+            link.unlink(missing_ok=True)
+            os.link(self.save_path / best_slot, link)
+            os.replace(link, self.save_path / "best_nmse.pth")
         return history

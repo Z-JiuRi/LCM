@@ -1,7 +1,9 @@
 """按 TXT 清单运行 CSI 训练与评估。"""
 
 import json
+import os
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import numpy as np
 import torch
@@ -16,6 +18,12 @@ from utils.feedback_config import resolve_feedback_config
 from utils.parser import parse_args, tensor_model_config
 
 
+def write_result(path, value):
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(json.dumps(value, indent=2, allow_nan=False), encoding="utf-8")
+    os.replace(temporary, path)
+
+
 def main(argv=None):
     args = parse_args(argv)
     manifest = read_manifest(args.data_manifest)
@@ -24,8 +32,13 @@ def main(argv=None):
     checkpoint = read_checkpoint(args.pretrained) if args.pretrained else None
     splits = ("test",) if args.evaluate else ("train", "val")
     parcel_feedback = manifest.suffix == ".npy"
+    if args.eval_test:
+        if not parcel_feedback or "test" not in data_paths:
+            raise ValueError("--eval_test requires a parcel manifest with an independent test split")
+        splits += ("test",)
     metadata = {"data_manifest": str(manifest.path), "data_paths": data_paths}
     logged = dict(vars(args))
+    logged.pop("resume")
     if parcel_feedback:
         config = resolve_feedback_config(args, checkpoint)
         loaders, content, data_counts, frequency_grid = load_manifest(
@@ -39,6 +52,8 @@ def main(argv=None):
         model = FeedbackModel(config).to(device)
         if checkpoint is not None:
             model.load_state_dict(checkpoint["state_dict"], strict=True)
+        if args.eval_test:
+            logged["test_data_counts"] = data_counts.pop("test")
         metadata.update({
             "feedback_config": config.as_spec(),
             "manifest_text": content,
@@ -64,13 +79,24 @@ def main(argv=None):
     logged.update(metadata)
 
     out = Path(args.output_root) / args.exp_name
-    out.mkdir(parents=True, exist_ok=False)
     checkpoints = out / "checkpoints"
-    checkpoints.mkdir()
-    setup_logging(str(out))
+    if args.resume:
+        if json.loads((out / "args.json").read_text(encoding="utf-8")) != logged:
+            raise ValueError("resume configuration or data differs from args.json")
+    elif args.eval_test:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(prefix=f".{out.name}-", dir=out.parent) as work:
+            staging = Path(work) / "run"
+            (staging / "checkpoints").mkdir(parents=True)
+            write_result(staging / "args.json", logged)
+            staging.rename(out)
+    else:
+        out.mkdir(parents=True, exist_ok=False)
+        checkpoints.mkdir()
+        write_result(out / "args.json", logged)
+    setup_logging(str(out), append=args.resume)
     if not parcel_feedback:
         logger.info("Tensor model configuration from %s: %s", source, config)
-    (out / "args.json").write_text(json.dumps(logged, indent=2), encoding="utf-8")
 
     criterion = nn.MSELoss()
     history = []
@@ -89,15 +115,27 @@ def main(argv=None):
                      WarmUpCosineAnnealingLR(optimizer, steps, warmup_steps, eta_min=args.lr_min))
         trainer = Trainer(model, device, optimizer, criterion, scheduler, checkpoints,
                           checkpoint_metadata=metadata)
-        history = trainer.loop(args.epochs, loaders["train"], loaders["val"])
-        load_weights(model, read_checkpoint(checkpoints / "best_nmse.pth"))
+        history = trainer.loop(
+            args.epochs, loaders["train"], loaders["val"],
+            eval_interval=args.eval_interval,
+            test_loader=loaders["test"] if args.eval_test else None,
+            resume=args.resume,
+        )
+        if not args.eval_test:
+            load_weights(model, read_checkpoint(checkpoints / "best_nmse.pth"))
 
-    split = "test" if "test" in loaders else "val"
-    result = Tester(model, device, criterion)(loaders[split])
-    result["split"] = split
-    logger.info("Final %s: %s", split, result)
-    (out / "history.json").write_text(json.dumps(history, indent=2), encoding="utf-8")
-    (out / "metrics.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
+    if args.eval_test:
+        # 用选模时记录的读数，确保 Bank 的先验与权重选择完全一致。
+        best = min((row for row in history if "validation" in row),
+                   key=lambda row: row["validation"]["nmse_db"])
+        result = dict(best["validation"], split="val")
+        write_result(out / "test_best.json", dict(best["test"], split="test"))
+    else:
+        split = "test" if "test" in loaders else "val"
+        result = dict(Tester(model, device, criterion)(loaders[split]), split=split)
+    logger.info("Final %s: %s", result["split"], result)
+    write_result(out / "history.json", history)
+    write_result(out / "metrics.json", result)
 
 
 if __name__ == "__main__":

@@ -19,7 +19,7 @@ def handle_exception(exc_type, exc_value, exc_traceback):
         return
     logger.error("Uncaught exception", exc_info=(exc_type, exc_value, exc_traceback))
 
-def setup_logging(exp_dir):
+def setup_logging(exp_dir, *, append=False):
     os.makedirs(exp_dir, exist_ok=True)
     logger.setLevel(logging.INFO)
     logger.propagate = False
@@ -33,7 +33,7 @@ def setup_logging(exp_dir):
     stream_handler.setFormatter(formatter)
     logger.addHandler(stream_handler)
 
-    file_handler = logging.FileHandler(os.path.join(exp_dir, "run.log"), mode="w")
+    file_handler = logging.FileHandler(os.path.join(exp_dir, "run.log"), mode="a" if append else "w")
     file_handler.setFormatter(formatter)
     logger.addHandler(file_handler)
 

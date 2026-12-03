@@ -333,7 +333,8 @@ make_csi() {
         fi
         # 只在资源耗尽或工作进程异常退出时降并发，保留原批大小、种子和搜索参数。
         if ((rt_slots == 1)) || ! grep -Eqi \
-            'out of memory|std::bad_alloc|CUDA_ERROR_OUT_OF_MEMORY|BrokenProcessPool' "$attempt/run.log"; then
+            'out[ _]of[ _]memory|memory[ _]allocation[ _]failed|std::bad_alloc|MemoryError|BrokenProcessPool' \
+            "$attempt/run.log"; then
             die "CSI 生成失败，见 $attempt/run.log"
         fi
         printf 'RT 资源不足或工作进程退出，降低 RT 并发后重试。\n' >&2

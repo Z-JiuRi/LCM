@@ -7,6 +7,7 @@ from tempfile import TemporaryDirectory
 from threading import Thread
 from types import SimpleNamespace
 from unittest import TestCase
+from unittest.mock import patch
 
 from ..agent.engine import AgentSession, monitor_pilots
 from ..agent.model import NativeClient, RecordedClient, failure, parse_reply, success
@@ -108,6 +109,38 @@ class AgentRuntimeTests(TestCase):
             self.assertEqual(offline.run(s1, "parcel-0015", (rows,)), first)
             self.assertEqual(offline.run(s2, "parcel-0015", (rows,)), second)
             self.assertEqual(offline.trace(), tape)
+
+    def test_crash_after_tool_reply_reuses_recorded_model_output(self):
+        calls = []
+
+        def monitor_only(request, window, step):
+            calls.append((window, step))
+            return success([dict(id="m", name="request_monitor", arguments={})])
+
+        schedule = Schedule(1, "region-1", 128, 256, 16)
+        rows = list(range(16))
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "state.sqlite"
+            journal = Journal(path, {"input": 1})
+            model = SimpleNamespace(complete=monitor_only)
+            runtime = self.create(journal, Radio(), model)
+            try:
+                with patch.object(journal, "set_tools", side_effect=RuntimeError("crash")):
+                    with self.assertRaisesRegex(RuntimeError, "crash"):
+                        runtime.run(schedule, "parcel-0015", (rows,))
+                self.assertEqual(journal.window(1)["phase"], "deciding")
+                self.assertIsNone(journal.decision(1))
+                self.assertIsNotNone(journal.steps(1)[0]["reply"])
+            finally:
+                journal.close()
+            resumed = Journal(path, {"input": 1}, resume=True)
+            try:
+                result = self.create(resumed, Radio(), model).run(schedule, "parcel-0015", (rows,))
+                self.assertEqual(calls, [(1, 0)])
+                self.assertEqual(result["event"]["monitor_pilot_symbols"], 512)
+                self.assertEqual(resumed.window(1)["state"]["spent_pilots"], 512)
+            finally:
+                resumed.close()
 
     def test_release_postcheck_on_ack_loss_and_budget_change(self):
         for changed in (False, True):

@@ -8,10 +8,19 @@ from pathlib import Path
 import numpy as np
 
 from .artifacts import digest, file_digest, output_dir, read_json, write_json
-from .audit import audit, paired_measurements
-from .metrics import area, average, relative_gain, totals
+from .audit import audit, audit_agent, paired_measurements
+from .metrics import area, average, relative_gain, summarize_agent_steps, totals
 from .plan import FALLBACK, far_enough
 from .radio import Data, Judge
+
+
+def audit_before_scoring(plan, bank, data, run, run_path, legacy_measure):
+    schema = run.get("agent_trace_schema")
+    if schema == 1:
+        return audit_agent(plan, bank, data, run, run_path)
+    if schema is not None:
+        raise ValueError(f"unknown Agent trace schema: {schema}")
+    return audit(plan, bank, data, run, legacy_measure, run_path)
 
 
 def score(plan_dir, bank, files, out):
@@ -31,7 +40,7 @@ def score(plan_dir, bank, files, out):
     judge = Judge(bank, data, plan["seed"])
     measure = paired_measurements(plan, bank, data)
     for r, f in zip(runs, files, strict=True):
-        audit(plan, bank, data, r, measure, Path(f))
+        audit_before_scoring(plan, bank, data, r, Path(f), measure)
     if set(drows) != set(plan["parcels"]):
         raise ValueError("incomplete private parcel list")
     for name, part in plan["parcels"].items():
@@ -143,14 +152,20 @@ def score(plan_dir, bank, files, out):
                         for c in calls
                     ]
                     cost = {
-                        k: sum(e[k] for e in ev)
+                        k: sum(e.get(k, 0) for e in ev)
                         for k in (
                             "service_bits",
                             "shadow_bits",
                             "pilot_symbols",
+                            "monitor_pilot_symbols",
                             "stale_reports_dropped",
                         )
                     }
+                    station_steps = [
+                        s
+                        for s in case.get("model_steps", ())
+                        if ev[0]["index"] <= s["window_id"] <= ev[-1]["index"]
+                    ]
                     observed_service = [verified_service(region, j, e) for j, e in enumerate(ev)]
                     ac_error = sum(float(s["error"].sum()) for s in observed_service)
                     ac_energy = sum(float(s["energy"].sum()) for s in observed_service)
@@ -162,12 +177,19 @@ def score(plan_dir, bank, files, out):
                         hold=hold,
                         distance=t["distance"],
                         **cost,
+                        monitor_windows=sum(bool(e.get("monitor_requested")) for e in ev),
                         validations=sum(e["purpose"] == "validate" for e in ev),
                         confirms=sum(e["decision"] == "confirm" for e in ev),
                         rollbacks=sum(e["decision"] == "rollback" for e in ev),
                         forced=int(force),
                         switchbacks=back,
                         calls=calls,
+                        model_steps=station_steps,
+                        agent_summary=(
+                            summarize_agent_steps(station_steps, ev)
+                            if r.get("agent_trace_schema") == 1
+                            else None
+                        ),
                         windows=len(ev),
                         service_reports=sum(len(s["u64"]) for s in observed_service),
                         service_u64=average(np.concatenate([s["u64"] for s in observed_service])),

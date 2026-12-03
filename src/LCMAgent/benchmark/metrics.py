@@ -45,11 +45,45 @@ def area(out, baseline, mask, *, same_model=False):
     )
 
 
+def feedback_totals(events):
+    events = tuple(events)
+    return {
+        key: sum(event.get(key, 0) for event in events)
+        for key in ("service_bits", "shadow_bits", "pilot_symbols", "monitor_pilot_symbols")
+    }
+
+
+def summarize_agent_steps(model_steps, events):
+    steps = list(model_steps)
+    provider = [
+        step for step in steps if step.get("kind") in ("provider", "replay")
+        and step.get("status") not in ("window_deadline_exceeded", "transport_busy_timeout")
+    ]
+    tokens = [
+        step["usage"]["total_tokens"]
+        for step in provider
+        if isinstance(step.get("usage"), dict) and "total_tokens" in step["usage"]
+    ]
+    latencies = [step["latency_ms"] for step in provider if "latency_ms" in step]
+    return {
+        "model_calls": len(steps),
+        "provider_calls": len(provider),
+        "tool_calls": sum(int(step.get("tool_count", 0)) for step in steps),
+        "decision_windows": len({int(step["window_id"]) for step in steps}),
+        "status_counts": dict(Counter(step.get("status", "unknown") for step in steps)),
+        "tokens": sum(tokens) if tokens else None,
+        "latency_ms_p50_p95": np.percentile(latencies, [50, 95]).tolist() if latencies else None,
+        "costs": feedback_totals(events),
+    }
+
+
 def totals(stations):
     keys = (
         "service_bits",
         "shadow_bits",
         "pilot_symbols",
+        "monitor_pilot_symbols",
+        "monitor_windows",
         "validations",
         "confirms",
         "rollbacks",
@@ -61,7 +95,7 @@ def totals(stations):
         "service_reports",
         "windows",
     )
-    result = {k: sum(t[k] for t in stations) for k in keys}
+    result = {k: sum(t.get(k, 0) for t in stations) for k in keys}
     scored = [t for t in stations if t["D"]["n"]]
     filt = [t for t in scored if t["D25"]["adequate"]]
     calls = [c for t in stations for c in t["calls"]]
@@ -159,6 +193,31 @@ def totals(stations):
         service_error=sum(t["service_error"] for t in stations),
         service_energy=sum(t["service_energy"] for t in stations),
     )
+    agent_steps = [s for t in stations for s in t.get("model_steps", ())]
+    if agent_steps:
+        agent_provider = [
+            s for s in agent_steps if s.get("kind") in ("provider", "replay")
+            and s.get("status") not in ("window_deadline_exceeded", "transport_busy_timeout")
+        ]
+        agent_tokens = [
+            s["usage"]["total_tokens"]
+            for s in agent_provider
+            if isinstance(s.get("usage"), dict) and "total_tokens" in s["usage"]
+        ]
+        result.update(
+            agent_model_calls=len(agent_steps),
+            agent_provider_calls=len(agent_provider),
+            agent_tool_calls=sum(int(s.get("tool_count", 0)) for s in agent_steps),
+            agent_decision_windows=len(
+                {
+                    (t["parcel"], int(s["window_id"]))
+                    for t in stations
+                    for s in t.get("model_steps", ())
+                }
+            ),
+            agent_step_status=dict(Counter(s.get("status", "unknown") for s in agent_steps)),
+            agent_tokens=sum(agent_tokens) if agent_tokens else None,
+        )
     result["gain_vs_common_hold_pct"] = (
         relative_gain(result["u64"], result["hold_u64"]) if scored else None
     )

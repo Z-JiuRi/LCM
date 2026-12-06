@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import type { Vec3, XY, Footprint, CatalogEntry, CityData, Instance, Environment, VegetationInstance, SourceMaterial, InspectObject, Layer, RTBatch, RTCoverage, RTSelection } from './types';
+import { countParcelUEPositions } from './parcel-ue';
+import type { Vec3, XY, Footprint, CatalogEntry, CityData, Instance, Environment, VegetationInstance, SourceMaterial, InspectObject, ParcelInfo, Layer, RTBatch, RTCoverage, RTSelection } from './types';
 
 // Match the reference mechanisms without assigning a mixed path to only one bounce.
 const rtColors: Record<number, number> = { 1: 0xe53935, 2: 0x1976ed, 4: 0x9755ca, 8: 0xf48b16 };
@@ -70,12 +71,32 @@ function planar(out: number[], outer: XY[], holes: XY[][], height: number) {
         for (const i of t)
             out.push(all[i][0], height, -all[i][1]);
 }
+// The center of the largest fill triangle stays inside concave parcels and outside holes.
+function parcelMetrics(triangles: number[], start: number, height: number) {
+    let largestArea = 0;
+    let areaM2 = 0;
+    let position: Vec3 | undefined;
+    for (let i = start; i < triangles.length; i += 9) {
+        const ax = triangles[i], ay = triangles[i + 2];
+        const bx = triangles[i + 3], by = triangles[i + 5];
+        const cx = triangles[i + 6], cy = triangles[i + 8];
+        const area = Math.abs((bx - ax) * (cy - ay) - (by - ay) * (cx - ax)) / 2;
+        areaM2 += area;
+        if (area > largestArea) {
+            largestArea = area;
+            position = [(ax + bx + cx) / 3, -(ay + by + cy) / 3, height];
+        }
+    }
+    return { position, areaM2 };
+}
 function buffer(coords: number[]) {
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(coords, 3));
     g.computeVertexNormals();
     return g;
 }
+type ParcelSelection = { index: number; info: ParcelInfo; bounds: THREE.Box3 };
+
 export class CityViewport {
     private scene = new THREE.Scene();
     private renderer: THREE.WebGLRenderer;
@@ -95,6 +116,9 @@ export class CityViewport {
     private uePositionsSample: Vec3[] = [];
     private terrainTriangles = 0;
     private picks: THREE.Object3D[] = [];
+    private parcelSurface?: THREE.Mesh;
+    private parcelFaces: ParcelSelection[] = [];
+    private countParcelUE?: (index: number) => number;
     private box = new THREE.Box3();
     private selection: THREE.Box3Helper | null = null;
     private selectedBounds: THREE.Box3 | null = null;
@@ -103,6 +127,7 @@ export class CityViewport {
         roads: true,
         parks: true,
         parcels: false,
+        parcel_labels: false,
         boundaries: true,
         grid: true,
         labels: true,
@@ -125,6 +150,7 @@ export class CityViewport {
     private labels: {
         at: THREE.Vector3;
         el: HTMLElement;
+        layer: 'labels' | 'parcel_labels';
     }[] = [];
     private rtRoot = new THREE.Group();
     private rtCoverageRoot = new THREE.Group();
@@ -143,7 +169,7 @@ export class CityViewport {
     private rtUEGrid = new Map<number, Map<string, number[]>>();
     private readonly rtUECellSize = 20;
     onRTSelect: (selection: RTSelection | null) => void = () => {};
-    onSelect: (object: InspectObject | null) => void = () => {
+    onSelect: (object: InspectObject | ParcelInfo | null) => void = () => {
     };
     constructor(private host: HTMLElement) {
         this.renderer = new THREE.WebGLRenderer({
@@ -156,7 +182,7 @@ export class CityViewport {
         this.renderer.toneMappingExposure = 1.15;
         host.prepend(this.renderer.domElement);
         this.renderer.domElement.tabIndex = 0;
-        this.renderer.domElement.setAttribute('aria-label', '三维场景：左键旋转，滚轮缩放，中键或右键平移，单击选择建筑、植被、BS或已计算UE');
+        this.renderer.domElement.setAttribute('aria-label', '三维场景：左键旋转，滚轮缩放，中键或右键平移，单击选择建筑、地块、植被、BS 或已计算 UE');
         this.labelHost = document.createElement('div');
         this.labelHost.className = 'city-labels';
         host.append(this.labelHost);
@@ -182,11 +208,19 @@ export class CityViewport {
             });
             const hitInfo: InspectObject | undefined = hit ? hit.object instanceof THREE.InstancedMesh
                 ? hit.object.userData.items[hit.instanceId!] : hit.object.userData.info : undefined;
+            const parcelHit = !hit && this.layerState.parcels && this.parcelSurface
+                ? this.ray.intersectObject(this.parcelSurface, false)[0] : undefined;
+            const parcel = parcelHit?.faceIndex == null ? undefined : this.parcelFaces[parcelHit.faceIndex];
+            const coverageVisible = this.rtCoverageRoot.children.length > 0;
+            if (parcel && !coverageVisible) {
+                this.selectParcel(parcel);
+                return;
+            }
             // A visible BS head wins over a nearby ground UE. Other geometry only
             // occludes UE markers when they are depth-tested (coverage is an overlay).
             if (!hitInfo?.radioSiteId) {
                 const picked = this.pickRTUE(e.clientX - r.left, e.clientY - r.top, r.width, r.height,
-                    this.rtCoverageRoot.children.length ? undefined : hit?.distance);
+                    coverageVisible ? undefined : hit?.distance);
                 if (picked) {
                     const { ueIndex, position } = picked;
                     const at = point(position);
@@ -198,16 +232,17 @@ export class CityViewport {
                     return;
                 }
             }
-            if (hit) {
+            if (hit && hitInfo) {
                 const mesh = hit.object;
-                const info = mesh instanceof THREE.InstancedMesh ? mesh.userData.items[hit.instanceId!] : mesh.userData.info;
-                if (info) {
-                    const bb = mesh instanceof THREE.InstancedMesh ? this.instanceBounds(mesh, hit.instanceId!) : new THREE.Box3().setFromObject(mesh);
-                    this.select(bb);
-                    this.onSelect(info);
-                    this.onRTSelect(info.radioSiteId ? { kind: 'bs', bsId: info.radioSiteId } : null);
-                    return;
-                }
+                const bb = mesh instanceof THREE.InstancedMesh ? this.instanceBounds(mesh, hit.instanceId!) : new THREE.Box3().setFromObject(mesh);
+                this.select(bb);
+                this.onSelect(hitInfo);
+                this.onRTSelect(hitInfo.radioSiteId ? { kind: 'bs', bsId: hitInfo.radioSiteId } : null);
+                return;
+            }
+            if (parcel) {
+                this.selectParcel(parcel);
+                return;
             }
             this.select(null);
             this.onSelect(null);
@@ -266,6 +301,9 @@ export class CityViewport {
         this.uePointCount = 0;
         this.uePositionsSample = [];
         this.picks = [];
+        this.parcelSurface = undefined;
+        this.parcelFaces = [];
+        this.countParcelUE = undefined;
         this.rtPathCount = 0;
         this.rtSegmentCount = 0;
         this.rtInteractionCount = 0;
@@ -299,6 +337,7 @@ export class CityViewport {
             roughness: 1
         })));
         this.groups[layer].add(mesh);
+        return mesh;
     }
     private lines(coords: number[], layer: Layer, color: number, opacity = .5) {
         if (!coords.length)
@@ -319,15 +358,20 @@ export class CityViewport {
             }
         }
     }
-    private label(text: string, at: Vec3) {
-        if (this.labels.length >= 80)
-            return;
-        const el = document.createElement('span');
+    private label(text: string, at: Vec3, parcel?: ParcelSelection) {
+        const el = document.createElement(parcel ? 'button' : 'span');
         el.textContent = text;
+        if (parcel) {
+            el.setAttribute('type', 'button');
+            el.setAttribute('aria-label', `查看地块 ${text}`);
+            el.className = 'parcel-label';
+            el.onclick = () => this.selectParcel(parcel);
+        }
         this.labelHost.append(el);
         this.labels.push({
             el,
-            at: point(at)
+            at: point(at),
+            layer: parcel ? 'parcel_labels' : 'labels'
         });
     }
     private color(height: number) {
@@ -335,12 +379,19 @@ export class CityViewport {
     }
     setCity(data: CityData, entry: CatalogEntry, uePositions?: Float32Array) {
         this.reset();
+        if (uePositions) {
+            const footprints = (data.parcels ?? []).map(parcel => parcel.footprint);
+            let counts: Uint32Array | undefined;
+            this.countParcelUE = index => (counts ??= countParcelUEPositions(footprints, uePositions))[index];
+        }
         const assets = new Map(data.assets.map(a => [String(a.id), a]));
         const byAsset = new Map<string, {
             instance: Instance;
             index: number;
         }[]>();
+        const buildingCounts = new Map<unknown, number>();
         data.instances.forEach((instance, index) => {
+            buildingCounts.set(instance.parcel, (buildingCounts.get(instance.parcel) ?? 0) + 1);
             const key = String(instance.asset);
             if (!assets.has(key))
                 throw new Error(`建筑实例引用不存在的资产 ${key}`);
@@ -422,20 +473,34 @@ export class CityViewport {
             this.addPlanar(park, 'parks', 0xa3c5a2);
         }
         const parcel: number[] = [], parcelEdges: number[] = [];
-        for (const p of data.parcels ?? []) {
+        for (const [index, p] of (data.parcels ?? []).entries()) {
+            const start = parcel.length;
             planar(parcel, outer(p.footprint), holes(p.footprint), z + .025);
+            const { position, areaM2 } = parcelMetrics(parcel, start, z + .5);
+            // Use the CSI parcel catalog's index-based ID when the scene has no explicit ID.
+            if (position) {
+                const id = String(p.id ?? `parcel-${String(index).padStart(4, '0')}`);
+                const selection = {
+                    index,
+                    info: { id, role: p.role, areaM2, buildingCount: buildingCounts.get(p.id ?? index) ?? buildingCounts.get(index) ?? 0 },
+                    bounds: new THREE.Box3().setFromArray(parcel.slice(start))
+                };
+                for (let face = start / 9; face < parcel.length / 9; face++)
+                    this.parcelFaces[face] = selection;
+                this.label(id, position, selection);
+            }
             this.ring(parcelEdges, outer(p.footprint), z + .11);
             for (const hole of holes(p.footprint))
                 this.ring(parcelEdges, hole, z + .11);
         }
-        this.addPlanar(parcel, 'parcels', 0xc8b8a3);
+        this.parcelSurface = this.addPlanar(parcel, 'parcels', 0xc8b8a3);
         this.lines(parcelEdges, 'parcels', 0x9b835e, .65);
         this.lines(boundary, 'boundaries', 0x607d90, .5);
         if (data.radio_deployment)
             this.baseStations(data.radio_deployment);
         if (data.environment && uePositions)
             this.ueSamples(uePositions);
-        for (const [east, north, text] of data.labels ?? [])
+        for (const [east, north, text] of (data.labels ?? []).slice(0, 80))
             this.label(text, [east, north, z + .5]);
         this.finish(extent);
     }
@@ -894,7 +959,8 @@ export class CityViewport {
     private applyLayers() {
         for (const key of Object.keys(this.groups) as Layer[])
             this.groups[key].visible = this.layerState[key] && (!(key === 'source_vegetation' || key === 'synthetic_vegetation') || this.layerState.vegetation);
-        this.labelHost.hidden = !this.layerState.labels;
+        for (const { el, layer } of this.labels)
+            el.hidden = !this.layerState[layer];
         this.invalidate();
     }
     setHeightColor(enabled: boolean) {
@@ -910,6 +976,11 @@ export class CityViewport {
         const matrix = new THREE.Matrix4();
         mesh.getMatrixAt(i, matrix);
         return mesh.geometry.boundingBox!.clone().applyMatrix4(matrix).applyMatrix4(mesh.matrixWorld);
+    }
+    private selectParcel(parcel: ParcelSelection) {
+        this.select(parcel.bounds);
+        this.onSelect({ ...parcel.info, ueCount: this.countParcelUE?.(parcel.index) });
+        this.onRTSelect(null);
     }
     private select(box: THREE.Box3 | null) {
         if (this.selection) {
@@ -989,7 +1060,7 @@ export class CityViewport {
             uePositionsSample: this.uePositionsSample.map(p => [...p]),
             ...this.rtDiagnostics(),
             vegetationCount: this.vegetationMeshes.filter(m => !m.userData.isBS).reduce((n, m) => n + m.count, 0),
-            labelCount: this.labels.length,
+            labelCount: this.labels.filter(label => label.layer === 'labels').length,
             render: {
                 ...this.renderer.info.render
             },
@@ -1018,6 +1089,8 @@ export class CityViewport {
         const changed = this.controls.update();
         this.renderer.render(this.scene, this.camera);
         for (const { at, el } of this.labels) {
+            if (el.hidden)
+                continue;
             const p = at.clone().project(this.camera);
             el.style.transform = `translate(-50%,-100%) translate(${(p.x + 1) / 2 * this.host.clientWidth}px,${(1 - p.y) / 2 * this.host.clientHeight}px)`;
             el.style.visibility = p.z > -1 && p.z < 1 && Math.abs(p.x) < 1 && Math.abs(p.y) < 1 ? 'visible' : 'hidden';

@@ -181,6 +181,14 @@ export interface CityData {
   source_notice?: string;
 }
 
+export interface ParcelInfo {
+  id: string;
+  role: string;
+  areaM2: number;
+  buildingCount: number;
+  ueCount?: number;
+}
+
 export interface InspectObject {
   title: string;
   kind: string;
@@ -214,6 +222,7 @@ export type Layer =
   | 'roads'
   | 'parks'
   | 'parcels'
+  | 'parcel_labels'
   | 'boundaries'
   | 'grid'
   | 'labels'

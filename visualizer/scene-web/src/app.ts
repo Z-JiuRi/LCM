@@ -1,6 +1,6 @@
 import './app.css';
 import { CityViewport, measureRTBatch } from './city-viewport';
-import type { AvailableRTManifest, CatalogEntry, CityData, InspectObject, Layer, RTBatch, RTManifest, UESampling, RTSelection } from './types';
+import type { AvailableRTManifest, CatalogEntry, CityData, InspectObject, Layer, ParcelInfo, RTBatch, RTManifest, UESampling, RTSelection } from './types';
 
 const $ = <T extends HTMLElement = HTMLElement>(selector: string) =>
   document.querySelector<T>(selector)!;
@@ -17,7 +17,7 @@ const layers: [Layer, string][] = [
   ['vegetation', '全部植被'], ['source_vegetation', '源植被简化体'],
   ['synthetic_vegetation', '合成树'], ['bs', 'BS 站点'], ['sectors', '扇区方向'],
   ['ue', 'UE 候选点'], ['labels', '标签'], ['boundaries', '建筑边界'],
-  ['grid', '参考网格'], ['parcels', '地块'],
+  ['grid', '参考网格'], ['parcels', '地块'], ['parcel_labels', '地块编号'],
 ];
 
 async function json<T>(url: string, signal?: AbortSignal): Promise<T> {
@@ -44,10 +44,19 @@ async function loadPositions(sampling: UESampling, signal: AbortSignal): Promise
   return positions;
 }
 
-function inspector(object: InspectObject | null) {
+function inspector(object: InspectObject | ParcelInfo | null) {
   $('#focus').toggleAttribute('disabled', !object);
   if (!object) {
-    $('#inspector').innerHTML = '<p class="note">点击建筑、植被、BS 或已计算 UE 查看属性；点击 BS / UE 可加载对应全部已存路径。</p>';
+    $('#inspector').innerHTML = '<p class="note">打开「地块」或「地块编号」，点击地块查看属性。也可点击建筑、植被、BS 或已计算 UE。</p>';
+    return;
+  }
+  if ('areaM2' in object) {
+    $('#inspector').innerHTML = `<h3>${escape(object.id)}</h3><dl>
+      ${row('规划类别', escape(object.role))}
+      ${row('地块面积', `${format(object.areaM2)} m²`)}
+      ${row('建筑实例', format(object.buildingCount))}
+      ${row('地块内 UE 候选位置', object.ueCount === undefined ? '未提供' : format(object.ueCount))}
+    </dl>`;
     return;
   }
   const planning = object.radioPlanning;
@@ -105,7 +114,7 @@ async function start() {
           </button>`).join('')}</div>
         <h2>显示图层</h2>
         <div class="layers">${layers.map(([id, label]) => `
-          <label><span>${label}</span><input type="checkbox" data-layer="${id}" ${id === 'parcels' ? '' : 'checked'}></label>`).join('')}
+          <label><span>${label}</span><input type="checkbox" data-layer="${id}" ${id === 'parcels' || id === 'parcel_labels' ? '' : 'checked'}></label>`).join('')}
           <label><span>按建筑高度着色</span><input id="height-color" type="checkbox" checked></label>
         </div>
         <p class="note">米制坐标：X 东 / Y 北 / Z 上。布局与环境为合成设计；地形为平坦 z=0。</p>
@@ -122,6 +131,9 @@ async function start() {
         <p class="note">源植被为简化体，合成树非实测植被；蓝色 UE 点为候选采样位置，非真实订户或 RT 结果。</p>
       </section>
       <aside class="right">
+        <section class="object-panel" aria-labelledby="object-heading">
+          <h2 id="object-heading">对象属性</h2><div id="inspector" aria-live="polite"></div>
+        </section>
         <section class="rt-panel" aria-labelledby="rt-heading">
           <h2 id="rt-heading">已计算 RT · 只读参考</h2>
           <p class="note rt-scope">只显示已保存运行的采样结果，不代表全城传播、覆盖或容量已验证。</p>
@@ -157,7 +169,6 @@ async function start() {
           <details id="rt-notes" hidden><summary>运行说明与边界</summary><ul></ul></details>
           <p class="note">“全部”指所选范围内全部已存路径；无 Top-K、功率阈值或静默截断。关闭路径选项可取消加载并释放路径资源。</p>
         </section>
-        <h2>对象属性</h2><div id="inspector"></div>
         <section class="scene-info"><h2>场景信息</h2><div id="scene-info"></div></section>
         <p class="note">保留建筑与材料来源；来源许可审计待完成。本页面不计算射线追踪或信道。</p>
       </aside>

@@ -33,10 +33,13 @@ input[type="checkbox"] { accent-color: #168a83; width: 16px; height: 16px; }
 #stage canvas { display: block; width: 100%; height: 100%; touch-action: none; }
 #loading { position: absolute; z-index: 3; inset: 0; display: grid; place-content: center; padding: 24px; background: #edf3f5e8; overflow-wrap: anywhere; }
 .city-labels { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
-.city-labels span { position: absolute; top: 0; left: 0; padding: 2px 5px; border-radius: 3px; color: #385664; background: #ffffffe0; font-size: 11px; white-space: nowrap; }
+.city-labels :is(span, .parcel-label) { position: absolute; top: 0; left: 0; padding: 2px 5px; border-radius: 3px; color: #385664; background: #ffffffe0; font-size: 11px; white-space: nowrap; }
+.city-labels .parcel-label { padding: 1px 3px; border: 1px solid transparent; color: #644416; background: #fff7e9f0; font-size: 10px; font-variant-numeric: tabular-nums; pointer-events: auto; }
+.city-labels .parcel-label:hover { border-color: #9b835e; z-index: 1; }
 .note, .stage-help { font-size: 12px; line-height: 1.65; }
 .stage-help { margin: 9px 0; }
 .scene-info { margin-top: 24px; padding-top: 18px; border-top: 1px solid #dae3e7; }
+.object-panel { padding-bottom: 14px; margin-bottom: 18px; border-bottom: 1px solid #dae3e7; }
 dl { margin: 10px 0; font-size: 12px; }
 dt { margin-top: 9px; color: #647b87; }
 dd { margin: 2px 0 0; overflow-wrap: anywhere; }

@@ -266,6 +266,15 @@ class SavedRunTests(unittest.TestCase):
         self.assertIn('city id and catalog extent only', manifest['notes'][1])
         self.assertNotIn('scene_sha256', V.json_payload(manifest).decode())
 
+    def test_relocated_run_resolves_legacy_sector_folders_inside_local_root(self):
+        for result in self.report['raw_sectors']:
+            result['folder'] = str(self.base/'old-run/raw'/Path(result['folder']).name)
+        self.save_report()
+        result = self.load()
+        self.assertEqual(result.sectors[3]['folder'], self.root/'raw/sector-003')
+        self.assertEqual(result.manifest['sector_count'], 2)
+        self.assertEqual(result.batch(3, 0)['rays'][0]['sector_id'], 'sector-0')
+
     def test_outside_report_folder_and_batch_traversal_are_rejected(self):
         self.report['raw_sectors'][0]['folder'] = str(self.base)
         self.save_report()

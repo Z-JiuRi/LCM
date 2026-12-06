@@ -166,7 +166,13 @@ class RTResult:
             index = result['index']
             if type(index) is not int or index < 0 or index in self.sectors:
                 raise ValueError('Invalid or repeated RT sector index')
-            folder = result_path(self.root, result['folder'])
+            folder_reference = Path(result['folder'])
+            local_folder = Path('raw') / f'sector-{index:03d}'
+            # 复制旧批次后，报告仍可能记录生成端的绝对路径。
+            if (folder_reference.is_absolute() and not folder_reference.is_relative_to(self.root)
+                    and folder_reference.parts[-2:] == local_folder.parts):
+                folder_reference = local_folder
+            folder = result_path(self.root, folder_reference)
             metadata = json.loads(result_path(self.root, 'metadata.json', folder).read_text(encoding='utf-8'))
             sector = result['sector']
             if sector != metadata['sector']:
